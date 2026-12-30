@@ -1,0 +1,221 @@
+/// 2048-bit integers modulo an odd number, the size of every modulus in MTProto.
+namespace telegore.crypto
+
+const LIMBS: u64 = 32
+pub const U2048_LEN: u64 = 256
+
+@derive(Copy, Eq)
+pub struct U2048 {
+    /// Least significant first.
+    priv limbs: [u64; 32]
+}
+
+/// Big-endian bytes, with as many leading zeros left out as the caller likes.
+pub fn U2048.from_be(bytes: [u8]) -> Option<U2048> {
+    let limbs: [u64; 32] = [0; 32]
+    for i in 0..bytes.len() {
+        let byte = bytes[bytes.len() - 1 - i]
+        if i >= U2048_LEN {
+            if byte != 0 { return .None }
+        } else {
+            limbs[i / 8] = limbs[i / 8] | (byte.to_u64() << (8 * (i % 8)))
+        }
+    }
+    .Some(U2048 { limbs })
+}
+
+pub fn U2048.from_u64(x: u64) -> U2048 {
+    let limbs: [u64; 32] = [0; 32]
+    limbs[0] = x
+    U2048 { limbs }
+}
+
+pub fn U2048.to_be(x: U2048) -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    for i in 0..LIMBS { std.bytes.store_u64_be_slice(mut out, 8 * (LIMBS - 1 - i), x.limbs[i]) }
+    out
+}
+
+/// Compares without branching on the values.
+pub fn U2048.less_than(a: U2048, b: U2048) -> bool { subtract(a.limbs, b.limbs).1 == 1 }
+
+/// `a - b`, wrapping below zero.
+pub fn U2048.minus(a: U2048, b: U2048) -> U2048 { U2048 { limbs: subtract(a.limbs, b.limbs).0 } }
+
+pub fn U2048.bit_len(x: U2048) -> u64 {
+    for i in 0..LIMBS {
+        let at = LIMBS - 1 - i
+        if x.limbs[at] != 0 { return 64 * at + 64 - x.limbs[at].leading_zeros() }
+    }
+    0
+}
+
+pub fn U2048.is_odd(x: U2048) -> bool { x.limbs[0] & 1 == 1 }
+
+pub fn U2048.half(x: U2048) -> U2048 {
+    let limbs: [u64; 32] = [0; 32]
+    for i in 0..LIMBS {
+        let above = if i + 1 < LIMBS { x.limbs[i + 1] << 63 } else { 0 }
+        limbs[i] = (x.limbs[i] >> 1) | above
+    }
+    U2048 { limbs }
+}
+
+/// The remainder of a public number divided by a small one.
+pub fn U2048.rem_u64(x: U2048, d: u64) -> u64 requires d > 0 && d <= 0xffff_ffff {
+    let r: u64 = 0
+    for i in 0..LIMBS {
+        let limb = x.limbs[LIMBS - 1 - i]
+        r = ((r << 32) | (limb >> 32)) % d
+        r = ((r << 32) | (limb & 0xffff_ffff)) % d
+    }
+    r
+}
+
+@inline
+priv fn subtract(a: [u64; 32], b: [u64; 32]) -> ([u64; 32], u64) {
+    let out: [u64; 32] = [0; 32]
+    let borrow: u64 = 0
+    for i in 0..LIMBS {
+        let (d, next) = std.u64.sub_borrow(a[i], b[i], borrow)
+        out[i] = d
+        borrow = next
+    }
+    (out, borrow)
+}
+
+/// An odd modulus above one, with what Montgomery multiplication needs.
+pub struct Modulus {
+    priv n: U2048
+    priv n_inverse: u64
+    priv one: [u64; 32]
+    priv square: [u64; 32]
+}
+
+pub fn Modulus.new(n: U2048) -> Option<Modulus> {
+    if !n.is_odd() || n.bit_len() < 2 { return .None }
+    let inverse: u64 = 1
+    for _ in 0..6 { inverse = inverse.wrapping_mul(2u64.wrapping_sub(n.limbs[0].wrapping_mul(inverse))) }
+    let x = U2048.from_u64(1).limbs
+    for _ in 0..2048 { x = doubled(x, n.limbs) }
+    let one = x
+    for _ in 0..2048 { x = doubled(x, n.limbs) }
+    .Some(Modulus { n, n_inverse: 0u64.wrapping_sub(inverse), one, square: x })
+}
+
+pub fn Modulus.value(m: Modulus) -> U2048 { m.n }
+
+/// `2x mod n` for `x < n`.
+@inline
+priv fn doubled(x: [u64; 32], n: [u64; 32]) -> [u64; 32] {
+    let out: [u64; 32] = [0; 32]
+    let carry: u64 = 0
+    for i in 0..LIMBS {
+        out[i] = (x[i] << 1) | carry
+        carry = x[i] >> 63
+    }
+    reduce_once(out, carry, n)
+}
+
+/// `x + carry * 2^2048`, less `n` when that is not negative.
+@inline
+priv fn reduce_once(x: [u64; 32], carry: u64, n: [u64; 32]) -> [u64; 32] {
+    let (less, borrow) = subtract(x, n)
+    let keep = 0u64.wrapping_sub(borrow & (carry ^ 1))
+    let out: [u64; 32] = [0; 32]
+    for i in 0..LIMBS { out[i] = (x[i] & keep) | (less[i] & ~keep) }
+    out
+}
+
+/// `a * b / 2^2048 mod n`.
+priv fn montgomery(m: Modulus, a: [u64; 32], b: [u64; 32]) -> [u64; 32] {
+    let t: [u64; 32] = [0; 32]
+    let top: u64 = 0
+    for i in 0..LIMBS {
+        let (t0, carry) = multiply_add(a[i], b[0], t[0], 0)
+        let factor = t0.wrapping_mul(m.n_inverse)
+        let (_, folded) = multiply_add(factor, m.n.limbs[0], t0, 0)
+        for j in 1..LIMBS {
+            let (sum, next) = multiply_add(a[i], b[j], t[j], carry)
+            carry = next
+            let (low, next_folded) = multiply_add(factor, m.n.limbs[j], sum, folded)
+            folded = next_folded
+            t[j - 1] = low
+        }
+        let (s, c0) = std.u64.add_carry(top, carry, 0)
+        let (s2, c1) = std.u64.add_carry(s, folded, 0)
+        t[LIMBS - 1] = s2
+        top = c0 + c1
+    }
+    reduce_once(t, top, m.n.limbs)
+}
+
+/// `a * b + c + d`, which always fits two words.
+@inline
+priv fn multiply_add(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+    let w = std.u64.mul_wide(a, b)
+    let (lo, c0) = std.u64.add_carry(w.lo, c, 0)
+    let (low, c1) = std.u64.add_carry(lo, d, 0)
+    (low, w.hi + c0 + c1)
+}
+
+/// `a * b mod n`, for `a` and `b` below `n`.
+pub fn Modulus.multiply(m: Modulus, a: U2048, b: U2048) -> U2048 {
+    U2048 { limbs: montgomery(m, montgomery(m, a.limbs, m.square), b.limbs) }
+}
+
+/// `base^exponent mod n` for `base` below `n`. The time depends on the length of `exponent` in
+/// bytes and not on its value.
+pub fn Modulus.power(m: Modulus, base: U2048, exponent: [u8]) -> U2048 {
+    let table: [[u64; 32]; 16] = [m.one; 16]
+    table[1] = montgomery(m, base.limbs, m.square)
+    for i in 2..16 { table[i] = montgomery(m, table[i - 1], table[1]) }
+    let x = m.one
+    for i in 0..exponent.len() {
+        for half in 0..2 {
+            for _ in 0..4 { x = montgomery(m, x, x) }
+            let digit = if half == 0 { exponent[i] >> 4 } else { exponent[i] & 15 }
+            x = montgomery(m, x, choose(table, digit.to_u64()))
+        }
+    }
+    U2048 { limbs: montgomery(m, x, U2048.from_u64(1).limbs) }
+}
+
+/// `table[wanted]`, reading every entry so that the caches learn nothing.
+@inline
+priv fn choose(table: [[u64; 32]; 16], wanted: u64) -> [u64; 32] {
+    let out: [u64; 32] = [0; 32]
+    for i in 0..16 {
+        let mask = std.crypto.ct_mask_u64(std.crypto.ct_is_zero_u64(i ^ wanted))
+        for j in 0..LIMBS { out[j] = out[j] | (table[i][j] & mask) }
+    }
+    out
+}
+
+/// Miller-Rabin on a public number, with one round for each of `bases`.
+pub fn U2048.is_probable_prime(n: U2048, bases: [U2048]) -> bool {
+    let .Some(m) = Modulus.new(n) else { return n == U2048.from_u64(2) }
+    let one = U2048.from_u64(1)
+    let last = n.minus(one)
+    let odd = last
+    let twos: u64 = 0
+    while !odd.is_odd() {
+        odd = odd.half()
+        twos += 1
+    }
+    let exponent = odd.to_be()
+    for base in bases {
+        let x = m.power(base, exponent)
+        if x == one || x == last { continue }
+        let passed = false
+        for _ in 1..twos {
+            x = m.multiply(x, x)
+            if x == last {
+                passed = true
+                break
+            }
+        }
+        if !passed { return false }
+    }
+    true
+}

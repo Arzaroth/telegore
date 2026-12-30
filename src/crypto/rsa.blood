@@ -1,0 +1,56 @@
+namespace telegore.crypto
+
+const RSA_DATA_MAX: u64 = 144
+const RSA_PADDED: u64 = 192
+
+/// One of Telegram's public keys, with the fingerprint the server names it by.
+pub struct RsaKey {
+    priv modulus: Modulus
+    pub fingerprint: u64
+}
+
+pub fn RsaKey.new(n: [u8]) -> Option<RsaKey> {
+    let .Some(number) = U2048.from_be(n) else { return .None }
+    let .Some(modulus) = Modulus.new(number) else { return .None }
+    let named = std.bytes.Bytes.new()
+    telegore.tl.put_bytes(mut named, n)
+    telegore.tl.put_bytes(mut named, b"\x01\x00\x01")
+    let hash = std.crypto.sha1(named)
+    .Some(RsaKey { modulus, fingerprint: std.bytes.load_u64_le(hash, 12) })
+}
+
+/// The keys of Telegram's servers.
+pub fn RsaKey.telegram(testing: bool) -> Vec<RsaKey> {
+    let n: Vec<u8> = []
+    let _ = n.push_hex_decoded(if testing { TEST_KEY } else { MAIN_KEY }) ?? 0
+    let keys: Vec<RsaKey> = []
+    if RsaKey.new(n) is .Some(key) { keys.push(key) }
+    keys
+}
+
+/// RSA_PAD from https://core.telegram.org/mtproto/auth_key: `data` under a one-time AES key, that
+/// key masked with a hash of the result, and the whole raised to 65537.
+pub fn RsaKey.encrypt(key: RsaKey, data: [u8]) -> [u8; 256] needs { std.sys.Random } fails { std.os.Errno } requires data.len() <= RSA_DATA_MAX {
+    let padded = std.bytes.Bytes.with_capacity(RSA_PADDED)
+    padded.push_bytes(data)
+    padded.push_bytes(std.sys.Random.bytes(RSA_PADDED - data.len())?)
+    loop {
+        let one_time = std.sys.Random.bytes(32)?
+        let block = std.bytes.Bytes.with_capacity(256)
+        for i in 0..RSA_PADDED { block.push_byte(padded.view_of()[RSA_PADDED - 1 - i]) }
+        let hash = std.crypto.Sha256.new()
+        hash.update(one_time)
+        hash.update(padded)
+        block.push_bytes(hash.finish())
+        Aes256.new(one_time).ige_encrypt([0u8; 32], mut block.slice_mut(0, 224))
+        let mask = std.crypto.sha256(block)
+        let whole: [u8; 256] = [0; 256]
+        for i in 0..32 { whole[i] = one_time[i] ^ mask[i] }
+        for i in 0..224 { whole[32 + i] = block.view_of()[i] }
+        let .Some(x) = U2048.from_be(whole) else { continue }
+        if x.less_than(key.modulus.value()) { return key.modulus.power(x, b"\x01\x00\x01").to_be() }
+    }
+}
+
+const MAIN_KEY: str = "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601af417786472e5f93b85438968e20e6729a301c0afc121bf7151f834436f7fda680847a66bf64accec78ee21c0b316f0edafe2f41908da7bd1f4a5107638eeb67040ace472a14f90d9f7c2b7def99688ba3073adb5750bb02964902a359fe745d8170e36876d4fd8a5d41b2a76cbff9a13267eb9580b2d06d10357448d20d9da2191cb5d8c93982961cdfdeda629e37f1fb09a0722027696032fe61ed663db7a37f6f263d370f69db53a0dc0a1748bdaaff6209d5645485e6e001d1953255757e4b8e42813347b11da6ab500fd0ace7e6dfa3736199ccaf9397ed0745a427dcfa6cd67bcb1acff3"
+const TEST_KEY: str = "c8c11d635691fac091dd9489aedced2932aa8a0bcefef05fa800892d9b52ed03200865c9e97211cb2ee6c7ae96d3fb0e15aeffd66019b44a08a240cfdd2868a85e1f54d6fa5deaa041f6941ddf302690d61dc476385c2fa655142353cb4e4b59f6e5b6584db76fe8b1370263246c010c93d011014113ebdf987d093f9d37c2be48352d69a1683f8f6e6c2167983c761e3ab169fde5daaa12123fa1beab621e4da5935e9c198f82f35eae583a99386d8110ea6bd1abb0f568759f62694419ea5f69847c43462abef858b4cb5edc84e7b9226cd7bd7e183aa974a712c079dde85b9dc063b8a5c08e8f859c0ee5dcd824c7807f20153361a7f63cfd2a433a1be7f5"

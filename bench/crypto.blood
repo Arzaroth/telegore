@@ -1,0 +1,25 @@
+namespace telegore.bench.crypto
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let k = telegore.crypto.Aes256.new(Vec.filled<u8>(32, 7))
+    let iv = Vec.filled<u8>(32, 9)
+    let data = Vec.filled<u8>(1 << 22, 1)
+    let t0 = std.perf.now_ns()
+    k.ige_encrypt(iv, mut data)
+    let t1 = std.perf.now_ns()
+    k.ige_decrypt(iv, mut data)
+    let t2 = std.perf.now_ns()
+    let s = telegore.crypto.CtrStream.new(Vec.filled<u8>(32, 7), Vec.filled<u8>(16, 9))
+    s.apply(mut data)
+    let t3 = std.perf.now_ns()
+    let odd = Vec.filled<u8>(256, 0xff)
+    let n = telegore.crypto.U2048.from_be(odd) ?? telegore.crypto.U2048.from_u64(3)
+    let m = telegore.crypto.Modulus.new(n) ?? return
+    let x = m.power(telegore.crypto.U2048.from_u64(3), Vec.filled<u8>(256, 0xa5))
+    let t4 = std.perf.now_ns()
+    let f = telegore.crypto.factor(1470626929934143021)
+    let t5 = std.perf.now_ns()
+    let mb: u64 = 4_194_304_000
+    std.sys.Stdio.write_out("IGE encrypt ${mb / (t1 - t0)} MB/s, decrypt ${mb / (t2 - t1)} MB/s, CTR ${mb / (t3 - t2)} MB/s\n")?
+    std.sys.Stdio.write_out("2048-bit power ${(t4 - t3) / 1000} us (${x.bit_len()} bits), factor ${(t5 - t4) / 1000} us (${f.is_some()})\n")?
+}

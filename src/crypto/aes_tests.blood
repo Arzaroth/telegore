@@ -1,0 +1,41 @@
+namespace telegore.crypto
+
+priv fn stepping(n: u64, by: u64, from: u64) -> Vec<u8> { [(by * i + from).to_u8() for i in 0..n] }
+
+priv fn digest(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+test "AES-256 matches FIPS 197 appendix C.3" {
+    let k = Aes256.new(stepping(32, 1, 0))
+    let block: [u8; 16] = b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff"
+    let plain = block
+    k.encrypt_block(mut block)
+    assert block == b"\x8e\xa2\xb7\xca\x51\x67\x45\xbf\xea\xfc\x49\x90\x4b\x49\x60\x89"
+    k.decrypt_block(mut block)
+    assert block == plain
+}
+
+test "IGE matches one built on OpenSSL's AES" {
+    let k = Aes256.new(stepping(32, 7, 3))
+    let iv = stepping(32, 11, 5)
+    let plain: Vec<u8> = [(i * i + i / 7).to_u8() for i in 0..4096]
+    let data = plain.clone()
+    k.ige_encrypt(iv, mut data)
+    assert digest(data) == "db1e0d4b27926e6e5234cdba5b5b3ebb96a7882da8c654a8d3c06d003c36ad63"
+    k.ige_decrypt(iv, mut data)
+    assert data == plain
+}
+
+test "CTR matches OpenSSL across a counter carry, in pieces of any size" {
+    let iv: [u8; 16] = b"\x01\x01\x01\x01\x01\x01\x01\x01\xff\xff\xff\xff\xff\xff\xff\xfe"
+    let data: Vec<u8> = [(i * i + i / 7).to_u8() for i in 0..4096]
+    let s = CtrStream.new(stepping(32, 7, 3), iv)
+    let at: u64 = 0
+    let size: u64 = 1
+    while at < 4096 {
+        let end = std.num.min(4096, at + size)
+        s.apply(mut data.slice_mut(at, end))
+        at = end
+        size = size % 97 + 5
+    }
+    assert digest(data) == "c3261b30c23e106f6dff5cd4890682bf8e42a14fa897e51d3531f45c945ba1c3"
+}
