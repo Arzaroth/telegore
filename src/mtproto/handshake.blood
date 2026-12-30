@@ -248,7 +248,7 @@ priv fn sha1_pair(a: [u8], b: [u8]) -> [u8; 20] {
 }
 
 /// Whether `prime` is a safe prime of 2048 bits in which `g` generates the large subgroup.
-priv fn is_safe_group(prime: telegore.crypto.U2048, g: i32) -> bool {
+pub fn is_safe_group(prime: telegore.crypto.U2048, g: i32) -> bool {
     let generates = match g {
         2 => prime.rem_u64(8) == 7
         3 => prime.rem_u64(3) == 2
@@ -270,6 +270,6 @@ const SMALL_PRIMES: [u64; 24] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41,
 const KNOWN_PRIME: [u8; 32] = b"\x02\xf8\x5e\x76\x87\xfc\x6f\x33\xba\x67\x82\x26\xa9\x63\xb3\xc8\xa1\x91\xb4\x7c\x89\x0c\xf3\x0d\xeb\xe1\x7c\x1d\x62\x3b\x5a\xf1"
 
 /// Whether `x` keeps 2^1984 away from both ends of the group.
-priv fn is_safe_share(x: telegore.crypto.U2048, prime: telegore.crypto.U2048) -> bool {
+pub fn is_safe_share(x: telegore.crypto.U2048, prime: telegore.crypto.U2048) -> bool {
     x.less_than(prime) && x.bit_len() > 1984 && prime.minus(x).bit_len() > 1984
 }
