@@ -1,0 +1,313 @@
+namespace telegore.mtproto
+
+struct Peer {
+    key: AuthKey
+    session: i64
+    next: i64
+}
+
+const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+
+priv fn shared_key() -> AuthKey {
+    let bytes: [u8; 256] = [0; 256]
+    for i in 0..256 { bytes[i] = (i * 7 % 256).to_u8() }
+    AuthKey.new(bytes)
+}
+
+priv fn begin() -> (Session, Peer) needs { std.sys.Random } fails { std.os.Errno } {
+    let s = Session.new(Agreed { key: shared_key(), salt: 5, server_time: 1_700_000_100 }, NOW)?
+    let id = s.id
+    (s, Peer { key: shared_key(), session: id, next: (1_700_000_100 << 32) | 1 })
+}
+
+priv fn Peer.id(mut p: Peer) -> i64 {
+    p.next += 4
+    p.next
+}
+
+priv fn Peer.wrap(p: Peer, id: i64, sequence: i32, body: [u8]) -> std.bytes.Bytes {
+    let owned = std.bytes.Bytes.new()
+    owned.push_bytes(body)
+    let padding: Vec<u8> = []
+    for _ in 0..padding_for(body.len()) { padding.push(9) }
+    seal(p.key, .ToClient, 5, p.session, Message { id, sequence, body: owned }, padding)
+}
+
+priv fn Peer.say(mut p: Peer, body: [u8]) -> std.bytes.Bytes {
+    let id = p.id()
+    p.wrap(id, 1, body)
+}
+
+priv fn words(all: [u32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for w in all { out.push_u32_le(w) }
+    out
+}
+
+priv fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
+
+priv fn result(request: i64, body: [u8]) -> std.bytes.Bytes {
+    let out = words([RPC_RESULT])
+    long(mut out, request)
+    out.push_bytes(body)
+    out
+}
+
+/// The ids and bodies inside a packet we sent.
+priv fn inside(p: Peer, packet: [u8]) -> Vec<(i64, i32, Vec<u8>)> fails { PacketError, telegore.tl.Bad } {
+    let m = open(p.key, .ToServer, p.session, packet)?
+    let r = telegore.tl.Reader.new(m.body)
+    if std.bytes.load_u32_le(m.body, 0) != CONTAINER { return [(m.id, m.sequence, m.body.view_of().to_vec())] }
+    let _ = r.u32()?
+    let all: Vec<(i64, i32, Vec<u8>)> = []
+    for _ in 0..r.u32()? {
+        let id = r.i64()?
+        let sequence = r.i32()?
+        let length = r.u32()?.to_u64()
+        all.push((id, sequence, r.take(length)?.to_vec()))
+    }
+    all
+}
+
+test "a call travels alone when nothing is due, and ids rise" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let first = s.send(NOW, words([1]))?
+        let second = s.send(NOW, words([2]))?
+        let a = inside(p, first.packet)?
+        let b = inside(p, second.packet)?
+        assert a.len() == 1
+        assert a[0].0 == first.message
+        assert a[0].1 == 1
+        assert b[0].1 == 3
+        assert second.message > first.message
+        assert first.message & 3 == 0
+        assert first.message >> 32 == 1_700_000_100
+    }
+}
+
+test "an answer finds its call and is acknowledged with the next one" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let call = s.send(NOW, words([1]))?
+        let got = s.receive(NOW, p.say(result(call.message, words([42, 43]))))?
+        match got[0] {
+            .Answer { request, body } => {
+                assert request == call.message
+                assert body.len() == 8
+            }
+            _ => assert false
+        }
+        let next = s.send(NOW, words([2]))?
+        let sent = inside(p, next.packet)?
+        assert sent.len() == 2
+        assert sent[0].0 == next.message
+        assert std.bytes.load_u32_le(sent[1].2, 0) == ACKS
+        assert std.bytes.load_u64_le(sent[1].2, 12).to_i64() == p.next
+        assert sent[1].1 % 2 == 0
+        assert s.acknowledge(NOW)?.is_none()
+    }
+}
+
+test "a repeated message is acknowledged again but not told twice" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let packet = p.say(words([77]))
+        assert s.receive(NOW, packet)?.len() == 1
+        assert s.acknowledge(NOW)?.is_some()
+        assert s.receive(NOW, packet)?.len() == 0
+        assert s.acknowledge(NOW)?.is_some()
+    }
+}
+
+test "a message older than memory is not told" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let first = p.say(words([77]))
+        s.receive(NOW, first)?
+        for _ in 0..REMEMBERED + 1 { s.receive(NOW, p.say(words([78])))? }
+        assert s.receive(NOW, first)?.len() == 0
+    }
+}
+
+test "a refusal carries the code and the reason" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let refusal = words([RPC_ERROR, 420])
+        telegore.tl.put_bytes(mut refusal, std.bytes.of_str("FLOOD_WAIT_3"))
+        match s.receive(NOW, p.say(result(8, refusal)))?[0] {
+            .Refused { request, code, reason } => {
+                assert request == 8
+                assert code == 420
+                assert reason == "FLOOD_WAIT_3"
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "a container is opened, and what is compressed is unpacked" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let squeezed = words([GZIP_PACKED])
+        telegore.tl.put_bytes(mut squeezed, std.compress.gzip.compress(words([7, 8, 9])))
+        let all = words([CONTAINER, 2])
+        let one = p.id()
+        put_message(mut all, one, 1, squeezed)
+        let two = p.id()
+        put_message(mut all, two, 1, result(4, squeezed))
+        let got = s.receive(NOW, p.say(all))?
+        assert got.len() == 2
+        match got[0] {
+            .Update { body } => assert body.len() == 12
+            _ => assert false
+        }
+        match got[1] {
+            .Answer { request, body } => {
+                assert request == 4
+                assert body.len() == 12
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "a wrong salt is replaced and the call is sent again" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let call = s.send(NOW, words([1]))?
+        let bad = words([BAD_SERVER_SALT])
+        long(mut bad, call.message)
+        bad.push_u32_le(1)
+        bad.push_u32_le(48)
+        long(mut bad, 99)
+        match s.receive(NOW, p.say(bad))?[0] {
+            .Resend { message } => assert message == call.message
+            _ => assert false
+        }
+        assert s.salt == 99
+    }
+}
+
+test "a refused container names the call inside it" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        s.receive(NOW, p.say(words([77])))?
+        let call = s.send(NOW, words([1]))?
+        let container = open(p.key, .ToServer, p.session, call.packet)?.id
+        assert container != call.message
+        for (code, again) in [(TOO_LATE, true), (TOO_EARLY, true), (32, false)] {
+            let bad = words([BAD_MESSAGE])
+            long(mut bad, container)
+            bad.push_u32_le(1)
+            bad.push_u32_le(code.to_u32())
+            match s.receive(NOW, p.say(bad))?[0] {
+                .Resend { message } => assert again && message == call.message
+                .Rejected { message, code: why } => assert !again && message == call.message && why == 32
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "a clock the server disagrees with is corrected" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let call = s.send(NOW, words([1]))?
+        let bad = words([BAD_MESSAGE])
+        long(mut bad, call.message)
+        bad.push_u32_le(1)
+        bad.push_u32_le(TOO_LATE.to_u32())
+        s.receive(NOW, p.wrap((1_600_000_000 << 32) | 1, 1, bad))?
+        assert s.send(NOW, words([1]))?.message >> 32 == 1_600_000_000
+    }
+}
+
+test "a new session brings its salt" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let fresh = words([NEW_SESSION])
+        long(mut fresh, 1)
+        long(mut fresh, 2)
+        long(mut fresh, 77)
+        match s.receive(NOW, p.say(fresh))?[0] {
+            .Renewed => assert s.salt == 77
+            _ => assert false
+        }
+    }
+}
+
+test "a pong is told" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let pong = words([PONG])
+        long(mut pong, 1)
+        long(mut pong, 4242)
+        match s.receive(NOW, p.say(pong))?[0] {
+            .Pong { ping } => assert ping == 4242
+            _ => assert false
+        }
+    }
+}
+
+test "an answer that never came is asked for, one that did is acknowledged" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let lost = words([DETAILED_INFO])
+        long(mut lost, 1)
+        long(mut lost, 555 << 32)
+        lost.push_u32_le(0)
+        lost.push_u32_le(0)
+        s.receive(NOW, p.wrap(p.id(), 0, lost))?
+        let asked = inside(p, s.acknowledge(NOW)? ?? words([]))?
+        assert std.bytes.load_u32_le(asked[0].2, 0) == RESEND_REQUEST
+
+        s.receive(NOW, p.wrap(p.id(), 0, words([ACKS])))?
+        let known = words([NEW_DETAILED_INFO])
+        long(mut known, p.next)
+        s.receive(NOW, p.wrap(p.id(), 0, known))?
+        let acked = inside(p, s.acknowledge(NOW)? ?? words([]))?
+        assert std.bytes.load_u32_le(acked[0].2, 0) == ACKS
+    }
+}
+
+priv fn refusal(mut s: Session, packet: [u8]) -> Option<PacketError> {
+
+    try {
+        s.receive(NOW, packet)?
+        .None
+    } catch { e => .Some(e) }
+}
+
+test "packets that lie are refused" {
+    provide { std.sys.Random.Live } {
+        let (s, p) = begin()?
+        let honest = p.say(words([77]))
+
+        let altered = honest.clone()
+        altered.set(60, altered.byte(60) ^ 1)
+        assert refusal(mut s, altered) == .Some(.Forged)
+
+        let elsewhere = honest.clone()
+        elsewhere.set(0, elsewhere.byte(0) ^ 1)
+        assert refusal(mut s, elsewhere) == .Some(.WrongKey)
+
+        assert refusal(mut s, honest.view_of()[..40]) == .Some(.Malformed)
+
+        p.session += 1
+        assert refusal(mut s, p.say(words([77]))) == .Some(.WrongSession)
+        p.session -= 1
+
+        assert refusal(mut s, p.wrap(4, 1, words([77]))) == .Some(.Malformed)
+        assert refusal(mut s, p.say(words([CONTAINER, 5000]))) == .Some(.Malformed)
+        assert refusal(mut s, p.say(words([GZIP_PACKED, 0x01020303]))) == .Some(.Malformed)
+    }
+}
+
+test "a plain message comes back whole" {
+    provide { std.sys.Random.Live } {
+        let packet = plain(NOW, words([1, 2, 3]))
+        assert open_plain(packet)?.len() == 12
+        assert std.bytes.load_u64_le(packet, 8) >> 32 == 1_700_000_000
+    }
+}
