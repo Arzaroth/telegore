@@ -8,9 +8,9 @@
 
 **When** 2026-12-30
 
-**What** Pin Blood and Clang in mise. `blood check` has to pass, while `blood lint` only advises. Hold line coverage at 98% for the generated API and for the rest, each alone. The shared scripts use the Python of the machine, because the scanner job installs its tools without the project ones and fails on a pinned Python. Tell OCR to read `.blood` files, which it skips otherwise, but not the generated ones. The ignored scanner findings are fields named `password` in the generated API, whose values are types. Keep symbolic links out of the repository, since Blood refuses to fetch one that has any, so `.agents/skills` holds short files that point to the real skills.
+**What** Pin Blood, Clang and, on Linux, LLD in mise. `blood check` has to pass, while `blood lint` only advises. Hold line coverage at 98% for the generated API and for the rest, each alone. The shared scripts use the Python of the machine, because the scanner job installs its tools without the project ones and fails on a pinned Python. Tell OCR to read `.blood` files, which it skips otherwise, but not the generated ones. The ignored scanner findings are fields named `password` in the generated API, whose values are types. Keep symbolic links out of the repository, since Blood refuses to fetch one that has any, so `.agents/skills` holds short files that point to the real skills.
 
-**Why** The same versions locally and in CI make a failure reproducible. Taken together, the generated lines hid that the client had no tests at all.
+**Why** The same versions locally and in CI make a failure reproducible. Taken together, the generated lines hid that the client had no tests at all. Blood links with any `ld.lld` it finds, so an unpinned one from mise breaks the build.
 
 **Where** `.mise.toml`, `workspace.blood`, `.gitignore`, `.betterleaksignore`, `LICENSE`, `LICENSE-MIT`, `LICENSE-WTFPL`, `icon.svg`, `.agents/skills/**`, `.claude/skills/brain/SKILL.md`, `.github/workflows/*`, `mise-tasks/*`, `.repo/*`, `.opencodereview/rule.json`
 

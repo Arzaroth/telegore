@@ -54,7 +54,7 @@ What the library checks and what it leaves to you is in
 
 ## Work on it
 
-[mise](https://mise.jdx.dev) installs Blood and Clang.
+[mise](https://mise.jdx.dev) installs Blood, Clang and LLD.
 
 ```sh
 mise install
