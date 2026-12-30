@@ -174,15 +174,16 @@ priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { N
     fail .Link { cause: cause.clone() }
 }
 
-/// Goes on with another data centre under a new key. Unanswered calls are asked again there.
+/// Goes on with another data centre under a new key.
 fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
+    if c.exchange.unanswered() != 0 { fail .CallsPending }
     let testing = c.identity.testing
     let fresh = open(c.options, dc, testing)?
     errdefer telegore.net.Link.close(move fresh)
     let agreed = shake_hands(mut fresh, dc, testing, c.options)?
     let now = std.sys.Clock.wall()
     let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
-    c.exchange.moved(now, session) catch { _ => fail .NoRandomness }
+    c.exchange.moved(session)
     c.identity = Identity { dc, testing, key: agreed.key, salt: agreed.salt }
     let old = std.mem.replace(mut c.link, move fresh)
     telegore.net.Link.close(move old)

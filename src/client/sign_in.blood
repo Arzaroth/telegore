@@ -2,6 +2,8 @@
 namespace telegore
 
 const MOVES: u64 = 3
+/// Test servers add 10,000 to the number, so a real one stays below that.
+const LAST_CENTRE: i64 = 9_999
 const TRIES: u64 = 2
 
 /// A code on its way to the user.
@@ -114,7 +116,9 @@ priv fn Client.call_at_home<R, C: telegore.tl.Call<R>>(mut c: Client, method: C)
 fn home_of(code: i32, reason: str) -> Option<i32> {
     if code != 303 { return .None }
     for start in ["PHONE_MIGRATE_", "USER_MIGRATE_", "NETWORK_MIGRATE_"] {
-        if reason.starts_with(start) { return .Some((std.text.parse_i64(reason[start.len()..]) ?? { return .None }).to_i32()) }
+        if !reason.starts_with(start) { continue }
+        let dc = std.text.parse_i64(reason[start.len()..]) ?? { return .None }
+        return if dc >= 1 && dc <= LAST_CENTRE { .Some(dc.to_i32()) } else { .None }
     }
     .None
 }

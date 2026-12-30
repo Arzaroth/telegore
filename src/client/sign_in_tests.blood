@@ -118,6 +118,18 @@ test "a bot signs in, knows itself and signs out" {
 test "only some refusals point to another data centre" {
     assert home_of(303, "NETWORK_MIGRATE_5") == .Some(5) && home_of(303, "USER_MIGRATE_2") == .Some(2)
     assert home_of(303, "FILE_MIGRATE_5").is_none() && home_of(400, "PHONE_MIGRATE_5").is_none() && home_of(303, "PHONE_MIGRATE_x").is_none()
+    for number in ["0", "-1", "10000", "4294967298", "99999999999999999999"] { assert home_of(303, "PHONE_MIGRATE_${number}").is_none() }
+}
+
+test "a sign-in does not move while another call waits for its answer" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([.Ignore, refused(303, "PHONE_MIGRATE_1"), code_sent("h")])?
+        defer { assert done(move client, move server) == 3 }
+        let _ = client.start(telegore.api.help.GetNearestDc {})?
+        assert (try client.request_code("+999661234")).err() is .Some(.CallsPending)
+        assert client.identity().dc == 2
+        assert client.request_code("+999661234")?.hash == "h"
+    }
 }
 
 test "an identity survives as bytes, and a damaged one does not" {

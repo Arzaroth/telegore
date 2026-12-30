@@ -75,12 +75,12 @@ pub fn Exchange.reconnected(mut x: Exchange) needs { std.sys.Random } fails { st
     for (message, c) in x.sent.entries_cloned() { x.packets.push_back(x.session.repeat(message, c.sequence, x.whole(c))?) }
 }
 
-/// Goes on under another key, with another server. Unanswered calls are asked again there.
-pub fn Exchange.moved(mut x: Exchange, now: std.time.Timestamp, session: Session) needs { std.sys.Random } fails { std.os.Errno } {
+/// Goes on under another key, with another server. Only for an exchange without unanswered calls:
+/// one that was carried out here would be carried out again there.
+pub fn Exchange.moved(mut x: Exchange, session: Session) {
     x.packets.clear()
     x.introduced = false
     x.session = session.clone()
-    for (_, c) in std.mem.take(mut x.sent).entries_cloned() { x.queue(now, c.clone())? }
 }
 
 /// Sends the postponed calls that are due. Returns when the next one is.
