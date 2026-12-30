@@ -1,0 +1,80 @@
+/// Agrees on a key with one of Telegram's test servers and pings it. It needs no account.
+namespace telegore.examples.ping
+
+const PING: u32 = 0x7abe77ec
+const TEST_SERVER: str = "149.154.167.40:443"
+const TEST_DC: i32 = 10_002
+
+@derive(Show)
+struct Trouble {
+    text: str
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    try {
+        ping()?
+        0
+    } catch {
+        Trouble { text } => {
+            std.sys.Stdio.eprintln("ping: $text")
+            1
+        }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Trouble } {
+    std.sys.Stdio.write_out("$text\n") catch { e => fail Trouble { text: "output: $e" } }
+}
+
+priv fn exchange(mut link: telegore.net.Link, body: [u8]) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Trouble } {
+    link.send(telegore.mtproto.plain(std.sys.Clock.wall(), body)) catch { e => fail Trouble { text: "send: $e" } }
+    let packet = link.receive() catch { e => fail Trouble { text: "receive: $e" } }
+    telegore.mtproto.open_plain(packet) catch { e => fail Trouble { text: "answer: $e" } }
+}
+
+priv fn agree(mut link: telegore.net.Link) -> telegore.mtproto.Agreed needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let a = telegore.mtproto.request_pq() catch { e => fail Trouble { text: "handshake: $e" } }
+    let first = exchange(mut link, a.request)?
+    let b = a.request_dh(first, telegore.crypto.RsaKey.telegram(true), TEST_DC) catch { e => fail Trouble { text: "handshake: $e" } }
+    let second = exchange(mut link, b.request)?
+    let c = b.propose_key(second) catch { e => fail Trouble { text: "handshake: $e" } }
+    let third = exchange(mut link, c.request)?
+    c.finish(third) catch { e => fail Trouble { text: "handshake: $e" } }
+}
+
+priv fn ping() needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let address = std.sys.SocketAddr.parse(TEST_SERVER) catch { e => fail Trouble { text: "address: $e" } }
+    let link = telegore.net.Link.open(address) catch { e => fail Trouble { text: "connect: $e" } }
+    defer telegore.net.Link.close(move link)
+    let started = std.sys.Clock.now()
+    let agreed = agree(mut link)?
+    say("agreed on a key in ${(std.sys.Clock.now() - started) / 1_000_000} ms")?
+
+    let session = telegore.mtproto.Session.new(agreed, std.sys.Clock.wall()) catch { e => fail Trouble { text: "random: $e" } }
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(PING)
+    body.push_u64_le(4242)
+    let sent_at = std.sys.Clock.now()
+    send(mut session, link, body)?
+    loop {
+        let packet = link.receive() catch { e => fail Trouble { text: "receive: $e" } }
+        let events = session.receive(std.sys.Clock.wall(), packet) catch { e => fail Trouble { text: "packet: $e" } }
+        for event in events {
+            match event {
+                .Pong { ping } => {
+                    say("pong $ping in ${(std.sys.Clock.now() - sent_at) / 1_000_000} ms")?
+                    return
+                }
+                .Renewed => say("the server opened a session")?
+                .Resend { .. } => send(mut session, link, body)?
+                .Rejected { code, .. } => fail Trouble { text: "rejected with code $code" }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn send(mut session: telegore.mtproto.Session, link: telegore.net.Link, body: [u8]) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let sent = session.send(std.sys.Clock.wall(), body) catch { e => fail Trouble { text: "random: $e" } }
+    link.send(sent.packet) catch { e => fail Trouble { text: "send: $e" } }
+}

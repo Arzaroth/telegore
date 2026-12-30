@@ -1,0 +1,61 @@
+namespace telegore.net
+
+const INTERMEDIATE: u32 = 0xeeee_eeee
+const PACKET_MAX: u64 = 1 << 24
+const CONNECT_SECONDS: i64 = 10
+
+@derive(Show)
+pub enum LinkError {
+    Io { cause: std.sys.IoError }
+    Closed
+    /// The server answered with a transport error, such as 404 for a key it does not know.
+    Transport { code: i32 }
+    Malformed
+}
+
+/// A TCP connection carrying MTProto packets in the intermediate framing.
+pub linear struct Link {
+    priv fd: std.os.Fd
+    priv received: std.bytes.Bytes
+}
+
+pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net } fails { LinkError } {
+    let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: CONNECT_SECONDS, nsec: 0 })) catch { cause => fail .Io { cause } }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(INTERMEDIATE)
+    std.sys.Net.send(fd, hello) catch { cause => fail .Io { cause } }
+    Link { fd, received: std.bytes.Bytes.new() }
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net } {
+    let Link { fd, received: _ } = l
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Link.send(l: Link, packet: [u8]) needs { std.sys.Net } fails { LinkError } {
+    let framed = std.bytes.Bytes.with_capacity(4 + packet.len())
+    framed.push_u32_le(packet.len().to_u32())
+    framed.push_bytes(packet)
+    std.sys.Net.send(l.fd, framed) catch { cause => fail .Io { cause } }
+}
+
+/// Waits for the next packet.
+pub fn Link.receive(mut l: Link) -> std.bytes.Bytes needs { std.sys.Net } fails { LinkError } {
+    l.fill(4)?
+    let length = std.bytes.load_u32_le(l.received, 0).to_u64()
+    if length < 4 || length > PACKET_MAX { fail .Malformed }
+    l.fill(4 + length)?
+    let packet = std.bytes.Bytes.with_capacity(length)
+    packet.push_bytes(l.received.view_of()[4..4 + length])
+    l.received.consume(4 + length)
+    if length == 4 { fail .Transport { code: 0 - std.bytes.load_u32_le(packet, 0).to_i32() } }
+    packet
+}
+
+priv fn Link.fill(mut l: Link, size: u64) needs { std.sys.Net } fails { LinkError } {
+    while l.received.len() < size {
+        let got = std.sys.Net.recv(l.fd, mut l.received) catch { cause => fail .Io { cause } }
+        if got == 0 { fail .Closed }
+    }
+}
