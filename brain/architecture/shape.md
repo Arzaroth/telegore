@@ -12,7 +12,8 @@ Each part knows only the ones below it.
 | `src/crypto/` | AES-256, 2048-bit numbers, RSA padding, factoring | only asks for random bytes |
 
 The protocol [never sends and never waits](../decisions/DEC-20261230-a6c20e-protocol-without-io.md).
-`Exchange` takes what arrived and the time, and gives back packets to send and the
+An `Exchange` outlives its connection and even its key.
+It takes what arrived and the time, and gives back packets to send and the
 moment it next has something to do. That lets a test play hours of protocol in no
 time, and lets another program bring its own network.
 

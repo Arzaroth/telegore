@@ -18,6 +18,8 @@ the timing yet.
 - The prime of a key exchange has to be the one Telegram has always sent, which the
   tests prove safe, or pass a test of its own. Weak generators and shares are
   refused.
+- The numbers for a password check are held to the same rules, before the password is
+  used.
 - The message key of each packet is checked before anything in it is read. Packets of another
   session, repeated ones and those of the wrong direction are refused.
 - Sizes are checked before memory is taken. A packed reply may not grow over 64 MiB
@@ -33,6 +35,7 @@ the API is tested with come from the schema, not from the code under test.
 
 - [src/crypto/aes.blood](../../src/crypto/aes.blood)
 - [src/crypto/bignum.blood](../../src/crypto/bignum.blood)
+- [src/client/password.blood](../../src/client/password.blood)
 - [src/mtproto/handshake.blood](../../src/mtproto/handshake.blood)
 - [src/mtproto/message.blood](../../src/mtproto/message.blood)
 - [src/mtproto/session.blood](../../src/mtproto/session.blood)

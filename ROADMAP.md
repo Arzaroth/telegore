@@ -22,12 +22,14 @@ yardstick for complete.
 
 ## 1 - Sign-in
 
-- [ ] With a phone number and code, on the test servers first.
-- [ ] With a password (SRP), checking the numbers the server sends.
-- [ ] As a bot, with a token.
-- [ ] Moving to the data centre of the account.
-- [ ] An identity as bytes, to store where the program likes.
-- [ ] Signing out, which also forgets the key.
+- [x] With a phone number and code.
+- [x] With a password (SRP), checking the numbers the server sends.
+      _Decided: [weak numbers are refused before the password is used](brain/decisions/DEC-20261230-9b27ce-password-proof.md)._
+- [x] As a bot, with a token.
+- [x] Moving to the data centre of the account.
+- [x] An identity as bytes, to store where the program likes.
+- [x] Signing out.
+- [ ] With a QR code shown to a phone that is signed in.
 
 ## 2 - Files
 

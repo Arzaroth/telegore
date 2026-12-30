@@ -6,9 +6,8 @@ A Telegram client library in [Blood](https://github.com/anomalyco/blood), with n
 dependencies. It speaks MTProto itself, as a user or a bot, and has every type and
 method of Telegram's API.
 
-**Status** Early. It connects, agrees on a key and calls any method, but has no
-convenient way to sign in yet, and most methods need an account. Files, messages and
-updates come next. See the [roadmap](ROADMAP.md).
+**Status** Early. It signs in and calls any method. Convenient ways to handle files,
+messages and updates come next. See the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -32,6 +31,21 @@ pub fn main() needs { telegore.Network, std.sys.Stdio } fails { telegore.Error, 
 
 This asks one of Telegram's test servers and works without an account. For the real
 ones, get an `api_id` of your own from <https://my.telegram.org>.
+
+Signing in as a user:
+
+```blood
+let code = client.request_code("+33612345678")?
+match client.sign_in(code, typed)? {
+    .Done { user } => welcome(user)
+    .PasswordNeeded { .. } => welcome(client.check_password(password)?)
+    .NoAccount => {}
+}
+let kept = client.identity().to_bytes()
+```
+
+A bot needs only `client.sign_in_bot(token)`. The whole program is in
+[examples/sign_in.blood](examples/sign_in.blood).
 
 - A method is a struct, and its reply has the right type. `messages.sendMessage` is
   `telegore.api.messages.SendMessage`. [How names are made](brain/features/api.md).
