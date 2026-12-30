@@ -1,5 +1,5 @@
 /// Asks one of Telegram's test servers for its configuration. It needs no account.
-namespace telegore.examples.config
+namespace examples.config
 
 pub fn main() -> u8 needs { telegore.Network, std.sys.Stdio } {
     let line = describe() catch {

@@ -1,4 +1,4 @@
-namespace telegore.bench.crypto
+namespace bench.crypto
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let k = telegore.crypto.Aes256.new(Vec.filled<u8>(32, 7))

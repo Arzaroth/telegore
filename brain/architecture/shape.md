@@ -20,7 +20,9 @@ A program asks for `telegore.Network`, which is the network, polling, the clock 
 random bytes. The library never touches files, so what to do with an
 [identity](../glossary.md) is up to the program.
 
-`tools/tlgen` is a package of its own. It has to run while `src/api/` does not
+The examples and benchmarks are packages of their own, since a program that depends on
+the library must grant whatever its package asks for. So is `tools/tlgen`, apart from the
+rest. It has to run while `src/api/` does not
 compile.
 
 ## Sources

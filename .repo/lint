@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if git ls-files -s | grep '^120000'; then
+  echo "Blood refuses to fetch a repository with symbolic links." >&2
+  exit 1
+fi
 .repo/generated
 blood check --all-errors
 (cd tools/tlgen && blood check --all-errors)

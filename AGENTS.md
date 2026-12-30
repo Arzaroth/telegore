@@ -7,6 +7,7 @@ changing a rule and record new ones in the
 
 ## Rules
 
+- No symbolic links. Blood refuses to fetch a repository that has one.
 - Never edit `src/api/` by hand. Change the [schema](schema/README.md) or
   `tools/tlgen` and run `mise run generate`.
 - Code that touches a key, a password or plaintext takes the same time whatever

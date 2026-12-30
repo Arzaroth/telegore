@@ -21,7 +21,7 @@ from pathlib import Path
 FLOOR = 0.98
 GENERATED = Path("src/api")
 PACKAGES = {
-    "telegore": (Path("."), "src", ["Clock", "Net", "Poll", "Random", "Stdio", "Threads"]),
+    "telegore": (Path("."), "src", ["Clock", "Net", "Poll", "Random", "Threads"]),
     "tlgen": (Path("tools/tlgen"), ".", ["Env", "Fs", "Stdio"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
@@ -73,12 +73,11 @@ def measure(package, folder, sources, services, work):
     """The hits of each line that was compiled, by file."""
     tree = work / package
     tree.mkdir(parents=True)
-    for name in ("package.blood", "workspace.blood"):
-        if (folder / name).exists():
-            manifest = (folder / name).read_text()
-            if extra := re.search(r"\n *test_caps: \[(.*)\]", manifest):
-                manifest = manifest.replace(extra[0], "").replace(" caps: [", f" caps: [{extra[1]}, ")
-            (tree / name).write_text(manifest)
+    manifest = (folder / "package.blood").read_text()
+    if extra := re.search(r"\n *test_caps: \[(.*)\]", manifest):
+        manifest = manifest.replace(extra[0], "").replace(" caps: [", f" caps: [{extra[1]}, ")
+    (tree / "package.blood").write_text(manifest)
+    (tree / "workspace.blood").write_text(re.sub(r"members: .*", 'members: ["."]', (folder / "workspace.blood").read_text()))
     checks = []
     needs = f"needs {{ {', '.join(f'std.sys.{name}' for name in services)} }}"
     for source in sorted((folder / sources).rglob("*.blood")):

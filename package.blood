@@ -1,7 +1,6 @@
 Package {
     name: "telegore"
     version: "0.1.0"
-    toolchain: "0.0.28"
-    caps: [.Clock, .Net, .Random, .Stdio]
+    caps: [.Clock, .Net, .Random]
     test_caps: [.Scheduler]
 }

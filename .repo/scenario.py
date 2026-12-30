@@ -52,5 +52,5 @@ def install(root=Path(".")):
 
 def prepare(root):
     blood = install(root)
-    subprocess.run([blood, "build", "telegore.bench.crypto.main", "-o", "target/bench"], cwd=root, check=True)
+    subprocess.run([blood, "build", "bench.crypto.main", "-o", "target/bench"], cwd=root, check=True)
     return [f"{root}/target/bench"]

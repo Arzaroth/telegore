@@ -12,7 +12,7 @@
 
 **Why** Time and cache use can reveal a key to another program on the machine. Published attacks on AES tables work this way.
 
-**Where** `src/crypto/aes.blood`, `src/crypto/bignum.blood`, `src/crypto/rsa.blood`, `bench/crypto.blood`
+**Where** `src/crypto/aes.blood`, `src/crypto/bignum.blood`, `src/crypto/rsa.blood`, `bench/*.blood`
 
 **Tests** `src/crypto/aes_tests.blood` compares with FIPS 197 and OpenSSL, `src/crypto/bignum_tests.blood` with Python. `bench/crypto.blood` measures speed. Nothing measures the timing itself yet.
 

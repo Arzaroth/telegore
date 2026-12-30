@@ -15,6 +15,10 @@ library, which nobody has audited either. Try it with an account you can lose.
 
 ## Use
 
+```sh
+blood pkg add https://github.com/Arzaroth/telegore.git --branch=master --caps=.Clock,.Net,.Random
+```
+
 ```blood
 namespace hello
 
@@ -55,7 +59,7 @@ What the library checks and what it leaves to you is in
 ```sh
 mise install
 mise x -- .repo/test
-mise x -- blood run telegore.examples.config
+mise x -- blood run examples.config.main
 ```
 
 Coverage needs kcov from your system and is skipped without it. [AGENTS.md](AGENTS.md)

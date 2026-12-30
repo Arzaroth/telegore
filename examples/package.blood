@@ -1,0 +1,5 @@
+Package {
+    name: "examples"
+    deps: [Dep { name: "telegore", caps: [.Clock, .Net, .Random] }]
+    caps: [.Clock, .Net, .Random, .Stdio]
+}
