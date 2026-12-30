@@ -1,0 +1,144 @@
+/// MTProto 2.0 packets: https://core.telegram.org/mtproto/description
+namespace telegore.mtproto
+
+const KEY_LEN: u64 = 256
+/// The key's id and the message key.
+const ENVELOPE: u64 = 24
+/// Salt, session, message id, sequence number and length.
+const HEADER: u64 = 32
+
+/// The key a client shares with one data centre. Whoever has it has the account.
+pub struct AuthKey {
+    priv bytes: [u8; 256]
+    pub id: u64
+}
+
+pub fn AuthKey.new(bytes: [u8; 256]) -> AuthKey {
+    AuthKey { bytes, id: std.bytes.load_u64_le(std.crypto.sha1(bytes), 12) }
+}
+
+pub fn AuthKey.expose(k: AuthKey) -> [u8] from { k } { k.bytes[..] }
+
+/// What a handshake proves knowledge of the key with.
+pub fn AuthKey.auxiliary_hash(k: AuthKey) -> Vec<u8> { std.crypto.sha1(k.bytes)[..8].to_vec() }
+
+@derive(Copy, Eq)
+pub enum Direction {
+    ToServer
+    ToClient
+}
+
+/// One message as it travels inside a packet.
+pub struct Message {
+    pub id: i64
+    pub sequence: i32
+    pub body: std.bytes.Bytes
+}
+
+@derive(Copy, Eq, Show)
+pub enum PacketError {
+    /// Too short, or lengths that do not add up.
+    Malformed
+    /// Meant for another key.
+    WrongKey
+    /// Altered on the way.
+    Forged
+    /// Meant for another session.
+    WrongSession
+}
+
+/// A packet for `m`. `padding` is random and sized by [[telegore.mtproto.padding_for]].
+pub fn seal(key: AuthKey, direction: Direction, salt: i64, session: i64, m: Message, padding: [u8]) -> std.bytes.Bytes requires (HEADER + m.body.len() + padding.len()) % 16 == 0 && padding.len() >= 12 {
+    let size = HEADER + m.body.len() + padding.len()
+    let packet = std.bytes.Bytes.with_capacity(ENVELOPE + size)
+    packet.push_u64_le(key.id)
+    packet.push_u64_le(0)
+    packet.push_u64_le(0)
+    packet.push_u64_le(salt.to_u64())
+    packet.push_u64_le(session.to_u64())
+    packet.push_u64_le(m.id.to_u64())
+    packet.push_u32_le(m.sequence.to_u32())
+    packet.push_u32_le(m.body.len().to_u32())
+    packet.push_bytes(m.body)
+    packet.push_bytes(padding)
+    let message_key = key_of(key, direction, packet.view_of()[ENVELOPE..])
+    packet.put_u64_le(8, std.bytes.load_u64_le(message_key, 0))
+    packet.put_u64_le(16, std.bytes.load_u64_le(message_key, 8))
+    let (aes, iv) = packet_key(key, direction, message_key)
+    aes.ige_encrypt(iv, mut packet.slice_mut(ENVELOPE, ENVELOPE + size))
+    packet
+}
+
+/// How much padding [[telegore.mtproto.seal]] needs behind a body of `length` bytes.
+pub fn padding_for(length: u64) -> u64 { 12 + (16 - (HEADER + length + 12) % 16) % 16 }
+
+pub fn open(key: AuthKey, direction: Direction, session: i64, packet: [u8]) -> Message fails { PacketError } {
+    if packet.len() < ENVELOPE + HEADER + 12 || (packet.len() - ENVELOPE) % 16 != 0 { fail .Malformed }
+    if std.bytes.load_u64_le(packet, 0) != key.id { fail .WrongKey }
+    let (aes, iv) = packet_key(key, direction, packet[8..24])
+    let plain = packet[ENVELOPE..].to_vec()
+    aes.ige_decrypt(iv, mut plain)
+    if !std.crypto.ct_eq(key_of(key, direction, plain), packet[8..24]) { fail .Forged }
+    if std.bytes.load_u64_le(plain, 8) != session.to_u64() { fail .WrongSession }
+    let length = std.bytes.load_u32_le(plain, 28).to_u64()
+    if length % 4 != 0 || length > plain.len() - HEADER { fail .Malformed }
+    let padding = plain.len() - HEADER - length
+    if padding < 12 || padding > 1024 { fail .Malformed }
+    let body = std.bytes.Bytes.with_capacity(length)
+    body.push_bytes(plain[HEADER..HEADER + length])
+    Message {
+        id: std.bytes.load_u64_le(plain, 16).to_i64()
+        sequence: std.bytes.load_u32_le(plain, 24).to_i32()
+        body
+    }
+}
+
+priv fn offset(direction: Direction) -> u64 { if direction == .ToServer { 0 } else { 8 } }
+
+priv fn key_of(key: AuthKey, direction: Direction, plain: [u8]) -> Vec<u8> {
+    let from = 88 + offset(direction)
+    let h = std.crypto.Sha256.new()
+    h.update(key.bytes[from..from + 32])
+    h.update(plain)
+    h.finish()[8..24].to_vec()
+}
+
+priv fn packet_key(key: AuthKey, direction: Direction, message_key: [u8]) -> (telegore.crypto.Aes256, [u8; 32]) {
+    let x = offset(direction)
+    let first = std.crypto.Sha256.new()
+    first.update(message_key)
+    first.update(key.bytes[x..x + 36])
+    let a = first.finish()
+    let second = std.crypto.Sha256.new()
+    second.update(key.bytes[40 + x..76 + x])
+    second.update(message_key)
+    let b = second.finish()
+    let aes: [u8; 32] = [0; 32]
+    let iv: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        let middle = i >= 8 && i < 24
+        aes[i] = if middle { b[i] } else { a[i] }
+        iv[i] = if middle { a[i] } else { b[i] }
+    }
+    (telegore.crypto.Aes256.new(aes), iv)
+}
+
+/// A message outside any key, which only a handshake may send.
+pub fn plain(now: std.time.Timestamp, body: [u8]) -> std.bytes.Bytes {
+    let seconds = now.ns / NS_PER_SECOND
+    let fraction = ((now.ns % NS_PER_SECOND) << 32) / NS_PER_SECOND
+    let out = std.bytes.Bytes.with_capacity(20 + body.len())
+    out.push_u64_le(0)
+    out.push_u64_le((((seconds << 32) | fraction) & ~3).to_u64())
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    out
+}
+
+pub fn open_plain(packet: [u8]) -> Vec<u8> fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(packet)
+    if r.u64()? != 0 { fail telegore.tl.Bad { at: 0 } }
+    let _ = r.take(8)?
+    let length = r.u32()?
+    r.take(length.to_u64())?.to_vec()
+}

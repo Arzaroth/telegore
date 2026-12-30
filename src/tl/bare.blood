@@ -1,0 +1,81 @@
+/// The primitives of TL, Telegram's binary format: https://core.telegram.org/mtproto/serialize
+namespace telegore.tl
+
+const LONG_LENGTH: u8 = 254
+
+/// Data that ends early or holds something the schema does not allow, `at` bytes in.
+@derive(Copy, Eq, Show)
+pub struct Bad {
+    pub at: u64
+}
+
+pub fn put_bytes(mut out: std.bytes.Bytes, data: [u8]) requires data.len() < 1 << 24 {
+    let start = out.len()
+    if data.len() < LONG_LENGTH.to_u64() {
+        out.push_byte(data.len().to_u8())
+    } else {
+        out.push_byte(LONG_LENGTH)
+        out.push_u24_le(data.len().to_u32())
+    }
+    out.push_bytes(data)
+    while (out.len() - start) % 4 != 0 { out.push_byte(0) }
+}
+
+/// Reads one value after another. Everything it returns as `[u8]` borrows the input.
+pub struct Reader {
+    priv data: [u8]
+    priv at: u64
+}
+
+pub fn Reader.new(data: [u8]) -> Reader { Reader { data, at: 0 } }
+
+pub fn Reader.position(r: Reader) -> u64 { r.at }
+
+pub fn Reader.remaining(r: Reader) -> u64 { r.data.len() - r.at }
+
+pub fn Reader.take(mut r: Reader, count: u64) -> [u8] from { r } fails { Bad } {
+    if count > r.data.len() - r.at { fail Bad { at: r.at } }
+    let start = r.at
+    r.at += count
+    r.data[start..start + count]
+}
+
+pub fn Reader.rest(mut r: Reader) -> [u8] from { r } {
+    let start = r.at
+    r.at = r.data.len()
+    r.data[start..]
+}
+
+pub fn Reader.u32(mut r: Reader) -> u32 fails { Bad } { std.bytes.load_u32_le(r.take(4)?, 0) }
+
+pub fn Reader.i32(mut r: Reader) -> i32 fails { Bad } { r.u32()?.to_i32() }
+
+pub fn Reader.u64(mut r: Reader) -> u64 fails { Bad } { std.bytes.load_u64_le(r.take(8)?, 0) }
+
+pub fn Reader.i64(mut r: Reader) -> i64 fails { Bad } { r.u64()?.to_i64() }
+
+pub fn Reader.bytes(mut r: Reader) -> [u8] from { r } fails { Bad } {
+    let start = r.at
+    let first = r.take(1)?[0]
+    if first > LONG_LENGTH { fail Bad { at: start } }
+    let length = first.to_u64()
+    if first == LONG_LENGTH {
+        let b = r.take(3)?
+        length = b[0].to_u64() | (b[1].to_u64() << 8) | (b[2].to_u64() << 16)
+    }
+    let begin = r.at
+    let _ = r.take(length)?
+    let _ = r.take((4 - (r.at - start) % 4) % 4)?
+    r.data[begin..begin + length]
+}
+
+/// Reads a constructor's id and fails unless it is `id`.
+pub fn Reader.expect(mut r: Reader, id: u32) fails { Bad } {
+    let start = r.at
+    if r.u32()? != id { fail Bad { at: start } }
+}
+
+pub fn Reader.expect_bytes(mut r: Reader, wanted: [u8]) fails { Bad } {
+    let start = r.at
+    if !std.crypto.ct_eq(r.take(wanted.len())?, wanted) { fail Bad { at: start } }
+}

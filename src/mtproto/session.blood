@@ -1,0 +1,272 @@
+/// One conversation with a server: message ids, acknowledgements and the messages MTProto keeps
+/// for itself. https://core.telegram.org/mtproto/service_messages
+namespace telegore.mtproto
+
+const CONTAINER: u32 = 0x73f1f8dc
+const GZIP_PACKED: u32 = 0x3072cfa1
+const RPC_RESULT: u32 = 0xf35c6d01
+const RPC_ERROR: u32 = 0x2144ca19
+const NEW_SESSION: u32 = 0x9ec20908
+const BAD_SERVER_SALT: u32 = 0xedab447b
+const BAD_MESSAGE: u32 = 0xa7eff811
+const PONG: u32 = 0x347773c5
+const ACKS: u32 = 0x62d6b459
+const FUTURE_SALTS: u32 = 0xae500895
+const DETAILED_INFO: u32 = 0x276d3ec6
+const NEW_DETAILED_INFO: u32 = 0x809db6df
+const RESEND_REQUEST: u32 = 0x7d861a08
+const STATE_REQUEST: u32 = 0xda69fb52
+const STATE_INFO: u32 = 0x04deb57d
+const ALL_STATE_INFO: u32 = 0x8cc0d131
+
+const TOO_EARLY: i32 = 16
+const TOO_LATE: i32 = 17
+
+const REMEMBERED: u64 = 512
+const CONTAINED_MAX: u32 = 1020
+const UNPACKED_MAX: u64 = 1 << 26
+const NS_PER_SECOND: i64 = 1_000_000_000
+
+/// What a packet from the server brought.
+pub enum Event {
+    Answer { request: i64, body: Vec<u8> }
+    Refused { request: i64, code: i32, reason: str }
+    /// The server did not take this message. Send its contents again.
+    Resend { message: i64 }
+    /// The server did not take this message and never will. Start another session.
+    Rejected { message: i64, code: i32 }
+    Pong { ping: i64 }
+    /// The server forgot this session, so updates may be missing.
+    Renewed
+    /// Something nobody asked for, still serialized.
+    Update { body: Vec<u8> }
+}
+
+pub struct Session {
+    priv key: AuthKey
+    priv id: i64
+    pub salt: i64
+    priv skew_seconds: i64
+    priv last_id: i64
+    priv content_sent: i32 = 0
+    priv unacknowledged: Vec<i64> = []
+    /// Messages the server says it sent and we never saw.
+    priv missing: Vec<i64> = []
+    priv seen: std.BTreeMap<i64, ()>
+    /// Anything at or below this id is too old to tell from a replay.
+    priv forgotten: i64 = 0
+    /// Containers we sent, with the message inside that the caller knows about.
+    priv wrapped: std.BTreeMap<i64, i64>
+}
+
+pub struct Sent {
+    pub message: i64
+    pub packet: std.bytes.Bytes
+}
+
+/// A fresh session under a key just agreed on. `now` is the local time.
+pub fn Session.new(agreed: Agreed, now: std.time.Timestamp) -> Session needs { std.sys.Random } fails { std.os.Errno } {
+    Session {
+        key: agreed.key.clone()
+        id: std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0).to_i64()
+        salt: agreed.salt
+        skew_seconds: agreed.server_time.to_i64() - now.ns / NS_PER_SECOND
+        last_id: 0
+        seen: std.BTreeMap.new()
+        wrapped: std.BTreeMap.new()
+    }
+}
+
+/// Packs `body`, a serialized method call, with whatever acknowledgements are due.
+pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
+    let message = s.next_id(now)
+    let sequence = s.next_sequence(true)
+    let notices = s.take_notices()
+    if notices.is_empty() { return Sent { message, packet: s.pack(message, sequence, body)? } }
+    let all = std.bytes.Bytes.new()
+    all.push_u32_le(CONTAINER)
+    all.push_u32_le(notices.len().to_u32() + 1)
+    put_message(mut all, message, sequence, body)
+    s.put_notices(mut all, now, notices)
+    let (container, packet) = s.pack_container(now, all)?
+    if s.wrapped.len() == REMEMBERED { s.wrapped.pop_first() }
+    s.wrapped.insert(container, message)
+    Sent { message, packet }
+}
+
+/// A packet with only acknowledgements and the like, when any are due.
+pub fn Session.acknowledge(mut s: Session, now: std.time.Timestamp) -> Option<std.bytes.Bytes> needs { std.sys.Random } fails { std.os.Errno } {
+    let notices = s.take_notices()
+    if notices.is_empty() { return .None }
+    let all = std.bytes.Bytes.new()
+    all.push_u32_le(CONTAINER)
+    all.push_u32_le(notices.len().to_u32())
+    s.put_notices(mut all, now, notices)
+    let (_, packet) = s.pack_container(now, all)?
+    .Some(packet)
+}
+
+/// Opens a packet from the server. `now` is the local time.
+pub fn Session.receive(mut s: Session, now: std.time.Timestamp, packet: [u8]) -> Vec<Event> fails { PacketError } {
+    let m = open(s.key, .ToClient, s.id, packet)?
+    let events: Vec<Event> = []
+    s.read_message(now, m.id, m.sequence, m.body, 0, mut events) catch { _ => fail .Malformed }
+    events
+}
+
+priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, sequence: i32, body: [u8], depth: u64, mut events: Vec<Event>) fails { telegore.tl.Bad } {
+    if id & 1 == 0 || depth > 2 { fail telegore.tl.Bad { at: 0 } }
+    if sequence & 1 == 1 { s.unacknowledged.push(id) }
+    if id <= s.forgotten || s.seen.contains(id) { return }
+    s.remember(id)
+
+    let r = telegore.tl.Reader.new(body)
+    match r.u32()? {
+        CONTAINER => {
+            let count = r.u32()?
+            if count > CONTAINED_MAX { fail telegore.tl.Bad { at: 4 } }
+            for _ in 0..count {
+                let inner_id = r.i64()?
+                let inner_sequence = r.i32()?
+                let length = r.u32()?.to_u64()
+                s.read_message(now, inner_id, inner_sequence, r.take(length)?, depth + 1, mut events)?
+            }
+        }
+        GZIP_PACKED => {
+            let unpacked = gunzip(r.bytes()?)?
+            s.seen.remove(id)
+            s.read_message(now, id, sequence & ~1, unpacked, depth + 1, mut events)?
+        }
+        RPC_RESULT => {
+            let request = r.i64()?
+            events.push(read_result(request, r.rest())?)
+        }
+        NEW_SESSION => {
+            let _ = r.take(16)?
+            s.salt = r.i64()?
+            events.push(.Renewed)
+        }
+        BAD_SERVER_SALT => {
+            let bad = r.i64()?
+            let _ = r.take(8)?
+            s.salt = r.i64()?
+            events.push(.Resend { message: s.unwrapped(bad) })
+        }
+        BAD_MESSAGE => {
+            let bad = r.i64()?
+            let _ = r.take(4)?
+            let code = r.i32()?
+            let message = s.unwrapped(bad)
+            if code == TOO_EARLY || code == TOO_LATE {
+                s.skew_seconds = (id >> 32) - now.ns / NS_PER_SECOND
+                s.last_id = 0
+                events.push(.Resend { message })
+            } else {
+                events.push(.Rejected { message, code })
+            }
+        }
+        PONG => {
+            let _ = r.take(8)?
+            events.push(.Pong { ping: r.i64()? })
+        }
+        DETAILED_INFO => {
+            let _ = r.take(8)?
+            s.expect(r.i64()?)
+        }
+        NEW_DETAILED_INFO => s.expect(r.i64()?)
+        ACKS | FUTURE_SALTS | RESEND_REQUEST | STATE_REQUEST | STATE_INFO | ALL_STATE_INFO => {}
+        _ => events.push(.Update { body: body.to_vec() })
+    }
+}
+
+priv fn read_result(request: i64, body: [u8]) -> Event fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(body)
+    match r.u32()? {
+        RPC_ERROR => {
+            let code = r.i32()?
+            .Refused { request, code, reason: std.text.from_utf8_lossy(r.bytes()?) }
+        }
+        GZIP_PACKED => .Answer { request, body: gunzip(r.bytes()?)? }
+        _ => .Answer { request, body: body.to_vec() }
+    }
+}
+
+priv fn Session.unwrapped(s: Session, id: i64) -> i64 { s.wrapped.get_cloned(id) ?? id }
+
+/// Server time in the high half and always rising, as message ids must be.
+priv fn Session.next_id(mut s: Session, now: std.time.Timestamp) -> i64 {
+    let seconds = now.ns / NS_PER_SECOND + s.skew_seconds
+    let fraction = ((now.ns % NS_PER_SECOND) << 32) / NS_PER_SECOND
+    let id = ((seconds << 32) | fraction) & ~3
+    s.last_id = std.num.max(id, s.last_id + 4)
+    s.last_id
+}
+
+priv fn Session.next_sequence(mut s: Session, content: bool) -> i32 {
+    let sequence = s.content_sent * 2
+    if !content { return sequence }
+    s.content_sent += 1
+    sequence + 1
+}
+
+/// The server has an answer it did not send again, because it thinks we may have it.
+priv fn Session.expect(mut s: Session, id: i64) {
+    if id <= s.forgotten || s.seen.contains(id) { s.unacknowledged.push(id) } else { s.missing.push(id) }
+}
+
+priv fn Session.remember(mut s: Session, id: i64) {
+    s.seen.insert(id, ())
+    if s.seen.len() <= REMEMBERED { return }
+    match s.seen.pop_first() {
+        .Some((oldest, _)) => { s.forgotten = oldest }
+        .None => {}
+    }
+}
+
+priv fn Session.take_notices(mut s: Session) -> Vec<std.bytes.Bytes> {
+    let notices: Vec<std.bytes.Bytes> = []
+    if !s.unacknowledged.is_empty() { notices.push(id_list(ACKS, std.mem.take(mut s.unacknowledged))) }
+    if !s.missing.is_empty() { notices.push(id_list(RESEND_REQUEST, std.mem.take(mut s.missing))) }
+    notices
+}
+
+priv fn Session.put_notices(mut s: Session, mut all: std.bytes.Bytes, now: std.time.Timestamp, notices: Vec<std.bytes.Bytes>) {
+    for notice in notices {
+        let id = s.next_id(now)
+        let sequence = s.next_sequence(false)
+        put_message(mut all, id, sequence, notice)
+    }
+}
+
+priv fn Session.pack_container(mut s: Session, now: std.time.Timestamp, all: [u8]) -> (i64, std.bytes.Bytes) needs { std.sys.Random } fails { std.os.Errno } {
+    let id = s.next_id(now)
+    let sequence = s.next_sequence(false)
+    (id, s.pack(id, sequence, all)?)
+}
+
+priv fn id_list(kind: u32, ids: Vec<i64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(12 + 8 * ids.len())
+    out.push_u32_le(kind)
+    out.push_u32_le(VECTOR)
+    out.push_u32_le(ids.len().to_u32())
+    for id in ids { out.push_u64_le(id.to_u64()) }
+    out
+}
+
+priv fn Session.pack(s: Session, id: i64, sequence: i32, body: [u8]) -> std.bytes.Bytes needs { std.sys.Random } fails { std.os.Errno } {
+    let padding = std.sys.Random.bytes(padding_for(body.len()))?
+    let owned = std.bytes.Bytes.with_capacity(body.len())
+    owned.push_bytes(body)
+    seal(s.key, .ToServer, s.salt, s.id, Message { id, sequence, body: owned }, padding)
+}
+
+priv fn put_message(mut out: std.bytes.Bytes, id: i64, sequence: i32, body: [u8]) {
+    out.push_u64_le(id.to_u64())
+    out.push_u32_le(sequence.to_u32())
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+}
+
+priv fn gunzip(packed: [u8]) -> Vec<u8> fails { telegore.tl.Bad } {
+    std.compress.gzip.decompress(packed, UNPACKED_MAX) catch { _ => fail telegore.tl.Bad { at: 0 } }
+}

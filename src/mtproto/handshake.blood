@@ -1,0 +1,274 @@
+/// Agreeing on an authorization key: https://core.telegram.org/mtproto/auth_key
+///
+/// Each step takes the server's last answer and returns the next request. Sending is up to the
+/// caller.
+namespace telegore.mtproto
+
+const REQ_PQ_MULTI: u32 = 0xbe7e8ef1
+const RES_PQ: u32 = 0x05162463
+const PQ_INNER_DATA_DC: u32 = 0xa9f55f95
+const REQ_DH_PARAMS: u32 = 0xd712e4be
+const SERVER_DH_PARAMS_OK: u32 = 0xd0e8075c
+const SERVER_DH_INNER_DATA: u32 = 0xb5890dba
+const CLIENT_DH_INNER_DATA: u32 = 0x6643b654
+const SET_CLIENT_DH_PARAMS: u32 = 0xf5045f1f
+const DH_GEN_OK: u32 = 0x3bcbf734
+const DH_GEN_RETRY: u32 = 0x46dc1fb9
+const DH_GEN_FAIL: u32 = 0xa69dae02
+const VECTOR: u32 = 0x1cb5c415
+
+@derive(Copy, Eq, Show)
+pub enum HandshakeError {
+    /// An answer that does not follow the schema or carries someone else's nonce.
+    Malformed
+    /// None of the server's keys is one we know.
+    UnknownKey
+    /// Numbers that would make the key guessable.
+    UnsafeParameters
+    /// The server asks to start over.
+    Retry
+    /// The system gave no random bytes.
+    NoRandomness
+}
+
+pub struct PqRequested {
+    pub request: std.bytes.Bytes
+    priv nonce: Vec<u8>
+}
+
+pub struct DhRequested {
+    pub request: std.bytes.Bytes
+    priv nonce: Vec<u8>
+    priv server_nonce: Vec<u8>
+    priv new_nonce: Vec<u8>
+}
+
+pub struct KeyProposed {
+    pub request: std.bytes.Bytes
+    priv nonce: Vec<u8>
+    priv server_nonce: Vec<u8>
+    priv new_nonce: Vec<u8>
+    priv key: AuthKey
+    pub server_time: i32
+}
+
+/// What a finished handshake leaves.
+pub struct Agreed {
+    pub key: AuthKey
+    pub salt: i64
+    pub server_time: i32
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { HandshakeError } {
+    std.sys.Random.bytes(n) catch { _ => fail .NoRandomness }
+}
+
+pub fn request_pq() -> PqRequested needs { std.sys.Random } fails { HandshakeError } {
+    let nonce = random(16)?
+    let request = std.bytes.Bytes.new()
+    request.push_u32_le(REQ_PQ_MULTI)
+    request.push_bytes(nonce)
+    PqRequested { request, nonce }
+}
+
+/// `dc` is the number of the data centre, plus 10000 on the test servers.
+pub fn PqRequested.request_dh(p: PqRequested, answer: [u8], keys: [telegore.crypto.RsaKey], dc: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
+    let offer = read_pq(answer, p.nonce) catch { _ => fail .Malformed }
+    let .Some(chosen) = keys.find_index({ k => offer.fingerprints.contains(k.fingerprint) }) else { fail .UnknownKey }
+    let .Some((small, large)) = telegore.crypto.factor(offer.pq) else { fail .Malformed }
+    let new_nonce = random(32)?
+    let inner = std.bytes.Bytes.new()
+    inner.push_u32_le(PQ_INNER_DATA_DC)
+    put_number(mut inner, offer.pq)
+    put_number(mut inner, small)
+    put_number(mut inner, large)
+    inner.push_bytes(p.nonce)
+    inner.push_bytes(offer.server_nonce)
+    inner.push_bytes(new_nonce)
+    inner.push_u32_le(dc.to_u32())
+    let sealed = keys[chosen].encrypt(inner) catch { _ => fail .NoRandomness }
+
+    let request = std.bytes.Bytes.new()
+    request.push_u32_le(REQ_DH_PARAMS)
+    request.push_bytes(p.nonce)
+    request.push_bytes(offer.server_nonce)
+    put_number(mut request, small)
+    put_number(mut request, large)
+    request.push_u64_le(keys[chosen].fingerprint)
+    telegore.tl.put_bytes(mut request, sealed)
+    DhRequested { request, nonce: p.nonce.clone(), server_nonce: offer.server_nonce, new_nonce }
+}
+
+pub fn DhRequested.propose_key(d: DhRequested, answer: [u8]) -> KeyProposed needs { std.sys.Random } fails { HandshakeError } {
+    let (aes, iv) = temporary_key(d.new_nonce, d.server_nonce)
+    let offer = read_dh(answer, d, aes, iv) catch { _ => fail .Malformed }
+    let .Some(prime) = telegore.crypto.U2048.from_be(offer.prime) else { fail .UnsafeParameters }
+    let .Some(g_a) = telegore.crypto.U2048.from_be(offer.g_a) else { fail .UnsafeParameters }
+    if !is_safe_group(prime, offer.g) || !is_safe_share(g_a, prime) { fail .UnsafeParameters }
+    let .Some(modulus) = telegore.crypto.Modulus.new(prime) else { fail .UnsafeParameters }
+    let secret = random(256)?
+    let g_b = modulus.power(telegore.crypto.U2048.from_u64(offer.g.to_u64()), secret)
+    if !is_safe_share(g_b, prime) { fail .Retry }
+
+    let inner = std.bytes.Bytes.new()
+    inner.push_u32_le(CLIENT_DH_INNER_DATA)
+    inner.push_bytes(d.nonce)
+    inner.push_bytes(d.server_nonce)
+    inner.push_u64_le(0)
+    telegore.tl.put_bytes(mut inner, g_b.to_be())
+    let sealed = std.bytes.Bytes.new()
+    sealed.push_bytes(std.crypto.sha1(inner))
+    sealed.push_bytes(inner)
+    sealed.push_bytes(random((16 - sealed.len() % 16) % 16)?)
+    let size = sealed.len()
+    aes.ige_encrypt(iv, mut sealed.slice_mut(0, size))
+
+    let request = std.bytes.Bytes.new()
+    request.push_u32_le(SET_CLIENT_DH_PARAMS)
+    request.push_bytes(d.nonce)
+    request.push_bytes(d.server_nonce)
+    telegore.tl.put_bytes(mut request, sealed)
+    KeyProposed {
+        request
+        nonce: d.nonce.clone()
+        server_nonce: d.server_nonce.clone()
+        new_nonce: d.new_nonce.clone()
+        key: AuthKey.new(modulus.power(g_a, secret).to_be())
+        server_time: offer.server_time
+    }
+}
+
+pub fn KeyProposed.finish(k: KeyProposed, answer: [u8]) -> Agreed fails { HandshakeError } {
+    let verdict = read_verdict(answer, k) catch { _ => fail .Malformed }
+    if verdict != DH_GEN_OK { fail .Retry }
+    let salt = std.bytes.load_u64_le(k.new_nonce, 0) ^ std.bytes.load_u64_le(k.server_nonce, 0)
+    Agreed { key: k.key.clone(), salt: salt.to_i64(), server_time: k.server_time }
+}
+
+priv struct PqOffer {
+    server_nonce: Vec<u8>
+    pq: u64
+    fingerprints: Vec<u64>
+}
+
+priv fn read_pq(answer: [u8], nonce: [u8]) -> PqOffer fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(answer)
+    r.expect(RES_PQ)?
+    r.expect_bytes(nonce)?
+    let server_nonce = r.take(16)?.to_vec()
+    let pq: u64 = 0
+    let digits = r.bytes()?
+    if digits.len() > 8 { fail telegore.tl.Bad { at: r.position() } }
+    for digit in digits { pq = (pq << 8) | digit.to_u64() }
+    r.expect(VECTOR)?
+    let fingerprints: Vec<u64> = []
+    for _ in 0..r.u32()? { fingerprints.push(r.u64()?) }
+    PqOffer { server_nonce, pq, fingerprints }
+}
+
+priv struct DhOffer {
+    g: i32
+    prime: Vec<u8>
+    g_a: Vec<u8>
+    server_time: i32
+}
+
+priv fn read_dh(answer: [u8], d: DhRequested, aes: telegore.crypto.Aes256, iv: [u8]) -> DhOffer fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(answer)
+    r.expect(SERVER_DH_PARAMS_OK)?
+    r.expect_bytes(d.nonce)?
+    r.expect_bytes(d.server_nonce)?
+    let sealed = r.bytes()?.to_vec()
+    if sealed.len() % 16 != 0 || sealed.len() < 32 { fail telegore.tl.Bad { at: r.position() } }
+    aes.ige_decrypt(iv, mut sealed)
+
+    let inner = telegore.tl.Reader.new(sealed[20..])
+    inner.expect(SERVER_DH_INNER_DATA)?
+    inner.expect_bytes(d.nonce)?
+    inner.expect_bytes(d.server_nonce)?
+    let g = inner.i32()?
+    let prime = inner.bytes()?.to_vec()
+    let g_a = inner.bytes()?.to_vec()
+    let server_time = inner.i32()?
+    let end = 20 + inner.position()
+    if inner.remaining() > 15 || !std.crypto.ct_eq(std.crypto.sha1(sealed[20..end]), sealed[..20]) {
+        fail telegore.tl.Bad { at: 0 }
+    }
+    DhOffer { g, prime, g_a, server_time }
+}
+
+/// The verdict's constructor, once its proof that the server holds the same key is checked.
+priv fn read_verdict(answer: [u8], k: KeyProposed) -> u32 fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(answer)
+    let id = r.u32()?
+    let number: u8 = match id {
+        DH_GEN_OK => 1
+        DH_GEN_RETRY => 2
+        DH_GEN_FAIL => 3
+        _ => fail telegore.tl.Bad { at: 0 }
+    }
+    r.expect_bytes(k.nonce)?
+    r.expect_bytes(k.server_nonce)?
+    let proof = std.bytes.Bytes.new()
+    proof.push_bytes(k.new_nonce)
+    proof.push_byte(number)
+    proof.push_bytes(k.key.auxiliary_hash())
+    r.expect_bytes(std.crypto.sha1(proof)[4..])?
+    id
+}
+
+/// Big-endian without leading zeros, as TL strings carry numbers.
+priv fn put_number(mut out: std.bytes.Bytes, x: u64) {
+    let digits: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut digits, 0, x)
+    let zeros = std.num.min(x.leading_zeros() / 8, 7)
+    telegore.tl.put_bytes(mut out, digits[zeros..])
+}
+
+priv fn temporary_key(new_nonce: [u8], server_nonce: [u8]) -> (telegore.crypto.Aes256, Vec<u8>) {
+    let a = sha1_pair(new_nonce, server_nonce)
+    let b = sha1_pair(server_nonce, new_nonce)
+    let c = sha1_pair(new_nonce, new_nonce)
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(a)
+    key.push_bytes(b[..12])
+    let iv = std.bytes.Bytes.new()
+    iv.push_bytes(b[12..])
+    iv.push_bytes(c)
+    iv.push_bytes(new_nonce[..4])
+    (telegore.crypto.Aes256.new(key), iv.into_vec())
+}
+
+priv fn sha1_pair(a: [u8], b: [u8]) -> [u8; 20] {
+    let h = std.crypto.Sha1.new()
+    h.update(a)
+    h.update(b)
+    h.finish()
+}
+
+/// Whether `prime` is a safe prime of 2048 bits in which `g` generates the large subgroup.
+priv fn is_safe_group(prime: telegore.crypto.U2048, g: i32) -> bool {
+    let generates = match g {
+        2 => prime.rem_u64(8) == 7
+        3 => prime.rem_u64(3) == 2
+        4 => true
+        5 => prime.rem_u64(5) == 1 || prime.rem_u64(5) == 4
+        6 => prime.rem_u64(24) == 19 || prime.rem_u64(24) == 23
+        7 => prime.rem_u64(7) == 3 || prime.rem_u64(7) == 5 || prime.rem_u64(7) == 6
+        _ => false
+    }
+    if !generates || prime.bit_len() != 2048 { return false }
+    if std.crypto.sha256(prime.to_be()) == KNOWN_PRIME { return true }
+    let bases = [telegore.crypto.U2048.from_u64(p) for p in SMALL_PRIMES]
+    prime.is_probable_prime(bases) && prime.half().is_probable_prime(bases)
+}
+
+const SMALL_PRIMES: [u64; 24] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89]
+
+/// SHA-256 of the prime Telegram has always sent, whose safety the tests prove.
+const KNOWN_PRIME: [u8; 32] = b"\x02\xf8\x5e\x76\x87\xfc\x6f\x33\xba\x67\x82\x26\xa9\x63\xb3\xc8\xa1\x91\xb4\x7c\x89\x0c\xf3\x0d\xeb\xe1\x7c\x1d\x62\x3b\x5a\xf1"
+
+/// Whether `x` keeps 2^1984 away from both ends of the group.
+priv fn is_safe_share(x: telegore.crypto.U2048, prime: telegore.crypto.U2048) -> bool {
+    x.less_than(prime) && x.bit_len() > 1984 && prime.minus(x).bit_len() > 1984
+}
