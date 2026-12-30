@@ -9,21 +9,26 @@ pub struct File {
 }
 
 /// The types of one schema by name, each with the places of its constructors in the schema.
-priv struct Types {
+pub struct Types {
     schema: Schema
     constructors: std.OrderedMap<str, Vec<u64>>
 }
 
-pub fn generate(move schema: Schema) -> Vec<File> {
-    let types = Types { schema, constructors: std.OrderedMap.new() }
-    let files: std.OrderedMap<str, str> = std.OrderedMap.new()
-    for i in 0..types.schema.definitions.len() {
-        let d = types.schema.definitions[i].clone()
+pub fn Types.new(schema: Schema) -> Types {
+    let constructors: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new()
+    for i in 0..schema.definitions.len() {
+        let d = schema.definitions[i].clone()
         if d.is_method { continue }
-        let known = types.constructors.get_cloned(d.result) ?? []
+        let known = constructors.get_cloned(d.result) ?? []
         known.push(i)
-        types.constructors.insert(d.result, known)
+        constructors.insert(d.result, known)
     }
+    Types { schema: schema.clone(), constructors }
+}
+
+pub fn generate(schema: Schema) -> Vec<File> {
+    let types = Types.new(schema)
+    let files: std.OrderedMap<str, str> = std.OrderedMap.new()
     for (name, places) in types.constructors.entries() {
         append(mut files, split_name(name).0, "types", types.emit_type(name, places))
     }
@@ -48,7 +53,7 @@ priv fn append(mut files: std.OrderedMap<str, str>, space: str, what: str, text:
     files.insert(path, whole)
 }
 
-priv fn Types.emit_type(t: Types, name: str, places: [u64]) -> str {
+pub fn Types.emit_type(t: Types, name: str, places: [u64]) -> str {
     let path = blood_path(name)
     let (_, short) = split_name(name)
     let out = "/// <https://core.telegram.org/type/$name>\n@derive(Eq, Show)\n"
@@ -95,7 +100,7 @@ priv fn Types.emit_type(t: Types, name: str, places: [u64]) -> str {
     out
 }
 
-priv fn Types.emit_method(t: Types, d: Definition) -> str {
+pub fn Types.emit_method(t: Types, d: Definition) -> str {
     let (_, short) = split_name(d.name)
     let path = blood_path(d.name)
     let out = "/// <https://core.telegram.org/method/${d.name}>\n"
@@ -151,10 +156,10 @@ priv fn read_of(kind: str) -> str {
 }
 
 /// A type that holds itself directly has no size, so somewhere on the way it is boxed.
-priv fn Types.is_boxed(t: Types, owner: str, kind: str) -> bool { !owner.is_empty() && t.reaches(kind, owner, true) }
+pub fn Types.is_boxed(t: Types, owner: str, kind: str) -> bool { !owner.is_empty() && t.reaches(kind, owner, true) }
 
 /// Whether a value of type `from` can hold a `to`. With `direct`, vectors do not count.
-priv fn Types.reaches(t: Types, from: str, to: str, direct: bool) -> bool {
+pub fn Types.reaches(t: Types, from: str, to: str, direct: bool) -> bool {
     let seen: std.Set<str> = std.Set.new()
     let next: Vec<str> = [from.clone()]
     loop {
@@ -174,7 +179,7 @@ priv fn Types.reaches(t: Types, from: str, to: str, direct: bool) -> bool {
     direct && from == to
 }
 
-priv fn Types.emit_fields(t: Types, d: Definition, owner: str, visibility: str, margin: str) -> str {
+pub fn Types.emit_fields(t: Types, d: Definition, owner: str, visibility: str, margin: str) -> str {
     let out = ""
     for f in d.fields {
         if f.kind == "#" { continue }
@@ -199,7 +204,7 @@ priv fn needed_with(d: Definition, f: Field) -> Vec<str> {
     mates
 }
 
-priv fn Types.emit_write(t: Types, d: Definition, owner: str, from: str, depth: u64) -> str {
+pub fn Types.emit_write(t: Types, d: Definition, owner: str, from: str, depth: u64) -> str {
     let margin = indent(depth)
     let out = "${margin}wire.push_u32_le(${id(d)})\n"
     for f in d.fields {
@@ -256,7 +261,7 @@ priv fn flags_of(d: Definition, flags: str, from: str, margin: str) -> str {
     out
 }
 
-priv fn Types.emit_reads(t: Types, d: Definition, owner: str, depth: u64) -> str {
+pub fn Types.emit_reads(t: Types, d: Definition, owner: str, depth: u64) -> str {
     let margin = indent(depth)
     let out = ""
     for f in d.fields {

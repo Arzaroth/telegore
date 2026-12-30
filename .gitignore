@@ -2,3 +2,5 @@
 target/
 *.session
 .env
+/src/api/samples/
+__pycache__/

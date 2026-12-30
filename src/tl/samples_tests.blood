@@ -1,0 +1,32 @@
+namespace telegore.tl
+
+/// Checks a value against its bytes, both ways.
+pub fn comes_back<T: Object + std.Eq>(value: T, wire: str) fails { Bad, std.Malformed } {
+    let bytes = std.enc.hex_decode_vec(wire)?
+    assert encode(value) == bytes
+    let r = Reader.new(bytes)
+    let back: T = read_last(mut r)?
+    assert back == value
+}
+
+/// Checks that bytes of no type at all are not taken for a `T`.
+pub fn refuses<T: Object>() {
+    let nothing: Vec<u8> = Vec.filled(64, 0)
+    let r = Reader.new(nothing)
+    assert (try { let _ = T.read(mut r)? }).is_err()
+}
+
+pub fn asks<R, C: Call<R>>(method: C, wire: str, reply: str) fails { Bad, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    method.write(mut out)
+    assert std.enc.hex_str(out.view_of()) == wire
+    let answer = std.enc.hex_decode_vec(reply)?
+    let r = Reader.new(answer)
+    let _ = Call.read_reply<C>(mut r)?
+    assert r.remaining() == 0
+}
+
+test "values no type of the schema holds in a reply" {
+    comes_back<[u8; 32]>([7; 32], std.text.repeat("07", 32))?
+    refuses<bool>()
+}

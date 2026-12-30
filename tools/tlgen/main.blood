@@ -4,25 +4,30 @@ const SCHEMA: str = "../../schema/telegram_api.tl"
 const OUTPUT: str = "../../src/api"
 
 /// Writes `src/api/` from the schema. Run it from this directory.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } { write(SCHEMA, OUTPUT) }
+
+priv fn write(from: str, into: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        for file in generate(parse(std.sys.Fs.read_text(SCHEMA)?)?) {
-            let path = "$OUTPUT/${file.path}"
-            std.sys.Fs.make_dir_all(path[..std.text.rfind(path, "/")?])?
-            std.sys.Fs.write(path, std.bytes.of_str(file.text))?
+        let schema = parse(std.sys.Fs.read_text(from)?)?
+        for files in [generate(schema), generate_samples(schema)] {
+            for file in files {
+                let path = "$into/${file.path}"
+                std.sys.Fs.make_dir_all(path[..std.text.rfind(path, "/") ?? 0])?
+                std.sys.Fs.write(path, std.bytes.of_str(file.text))?
+            }
         }
         0
     } catch {
         Unreadable { line, text } => {
-            std.sys.Stdio.eprintln("$SCHEMA:$line: $text")
+            std.sys.Stdio.eprintln("$from:$line: $text")
             1
         }
         std.sys.IoError { path, .. } => {
             std.sys.Stdio.eprintln("cannot read or write $path")
             1
         }
-        std.Malformed { .. } | NotFound {} => {
-            std.sys.Stdio.eprintln("$SCHEMA is not text")
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("$from is not text")
             1
         }
     }

@@ -1,7 +1,11 @@
 namespace tlgen
 
 priv fn generated(definitions: str, path: str) -> str fails { Unreadable, NotFound } {
-    for file in generate(parse("ignored#1 = Ignored;\n---types---\n// layer 9\n$definitions")?) {
+    text_of(generate(parse("ignored#1 = Ignored;\n---types---\n// layer 9\n$definitions")?), path)?
+}
+
+priv fn text_of(files: Vec<File>, path: str) -> str fails { NotFound } {
+    for file in files {
         if file.path == path { return file.text.clone() }
     }
     fail NotFound {}
@@ -67,4 +71,56 @@ test "only what holds itself without a vector is boxed, and all that recur are c
     assert text.contains("b: std.Box<telegore.api.B>") && text.contains("a: std.Box<telegore.api.A>")
     assert text.contains("all: Vec<telegore.api.C>") && text.contains("pub c: telegore.api.C\n")
     assert std.text.count(text, "wire.descend()?") == 3
+}
+
+const EVERY_KIND: str = "int 53 = Int;
+---types---
+// layer 7
+aNone#00000001 = A;
+aAll#00000002 flags:# i:int l:long d:double s:string b:bytes k:int256 yes:Bool on:flags.0?true more:flags.3?Vector<int> = A;
+aSelf#00000003 a:A = A;
+config#00000004 a:A = Config;
+---functions---
+m.get#0a0b0c0d id:long = A;
+wrap#00000005 {X:Type} query:!X = X;
+"
+
+priv fn sampled(path: str) -> str fails { Unreadable, NotFound } {
+    text_of(generate_samples(parse(EVERY_KIND)?), path)?
+}
+
+test "samples carry the bytes the schema asks for" {
+    let text = sampled("samples/root_tests.blood")?
+    assert text.contains("telegore.tl.refuses<telegore.api.A>()")
+    assert text.contains("(telegore.api.A.None, \"01000000\")?")
+    assert text.contains("on: true, more: .Some([-2])")
+    let fixed = "fefffffffdffffffffffffff000000000000f83f04676f726500000003010203${std.text.repeat("07", 32)}b5757299"
+    assert text.contains("\"0200000000000000$fixed\")?") && text.contains("\"0200000009000000${fixed}15c4b51c01000000feffffff\")?")
+    assert text.contains("(telegore.api.A.Me { a: std.Box.new(telegore.api.A.None) }, \"0300000001000000\")?")
+    assert text.contains("(telegore.api.Wrap { query: telegore.api.help.GetConfig {} }, \"050000006b18f9c4\", \"0400000001000000\")?")
+    assert sampled("samples/m_tests.blood")?.contains("(telegore.api.m.Get { id: -3 }, \"0d0c0b0afdffffffffffffff\", \"01000000\")?")
+}
+
+test "every kind of field has a type" {
+    let text = text_of(generate(parse(EVERY_KIND)?), "types.blood")?
+    for field in ["i: i32", "l: i64", "d: f64", "s: str", "b: Vec<u8>", "k: [u8; 32]", "yes: bool", "on: bool = false", "more: Option<Vec<i32>> = .None"] {
+        assert text.contains("        $field\n")
+    }
+}
+
+test "a schema becomes files, and one that cannot be read says so" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let held = std.test.TempDir.with_prefix("tlgen")?
+        defer std.test.TempDir.close_quiet(move held)
+        let place = held.path()
+        std.sys.Fs.write("$place/good.tl", std.bytes.of_str(EVERY_KIND))?
+        std.sys.Fs.write("$place/bad.tl", std.bytes.of_str("---types---\nnonsense\n"))?
+        std.sys.Fs.write("$place/binary.tl", [0xffu8, 0xfe])?
+        assert write("$place/good.tl", "$place/api") == 0
+        assert std.sys.Fs.read_text("$place/api/m/methods.blood")?.contains("namespace telegore.api.m\n")
+        assert std.sys.Fs.read_text("$place/api/samples/m_tests.blood")?.contains("method m.get")
+        assert write("$place/bad.tl", "$place/api") == 1
+        assert write("$place/binary.tl", "$place/api") == 1
+        assert write("$place/missing.tl", "$place/api") == 1
+    }
 }

@@ -1,0 +1,161 @@
+/// Tests for what [[tlgen.generate]] writes: values of every type and calls of every method, each
+/// with its bytes. The bytes come from the schema alone, so a mistake in the generated code shows.
+namespace tlgen
+
+/// A value as Blood source and as bytes in hexadecimal.
+pub struct Sample {
+    source: str
+    wire: str
+}
+
+/// How far each type is from one that holds no other, for values that end soon.
+pub struct Heights {
+    of_type: std.OrderedMap<str, u64>
+}
+
+pub fn generate_samples(schema: Schema) -> Vec<File> {
+    let types = Types.new(schema)
+    let heights = types.heights()
+    let files: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for (name, places) in types.constructors.entries() {
+        let path = blood_path(name)
+        let body = "    telegore.tl.refuses<$path>()\n"
+        for i in places {
+            for full in extremes(schema.definitions[i]) {
+                let s = types.sample_of(heights, schema.definitions[i], name, full)
+                body.push("    telegore.tl.comes_back<$path>(${s.source}, \"${s.wire}\")?\n")
+            }
+        }
+        add(mut files, split_name(name).0, "type $name", body)
+    }
+    for d in schema.definitions {
+        if !d.is_method { continue }
+        let reply = if d.is_generic { "Config" } else { d.result }
+        let body = ""
+        for full in extremes(d) {
+            let s = types.sample_of(heights, d, "", full)
+            let answer = types.sample(heights, reply, true).wire
+            body.push("    telegore.tl.asks(${s.source}, \"${s.wire}\", \"$answer\")?\n")
+        }
+        add(mut files, split_name(d.name).0, "method ${d.name}", body)
+    }
+    let all: Vec<File> = []
+    for (path, text) in files.into_entries() { all.push(File { path: path.clone(), text: text.clone() }) }
+    all
+}
+
+priv fn add(mut files: std.OrderedMap<str, str>, space: str, what: str, body: str) {
+    let path = if space.is_empty() { "samples/root_tests.blood" } else { "samples/${space}_tests.blood" }
+    let whole = files.get_cloned(path) ?? header("samples")
+    whole.push("\ntest \"$what\" {\n$body}\n")
+    files.insert(path, whole)
+}
+
+/// With nothing optional, and with everything if that differs.
+priv fn extremes(d: Definition) -> Vec<bool> {
+    if d.fields.any({ f => f.when.is_some() }) { [false, true] } else { [false] }
+}
+
+pub fn Types.heights(t: Types) -> Heights {
+    let known: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    let round: u64 = 0
+    loop {
+        let before = known.len()
+        let found: Vec<str> = []
+        for (name, places) in t.constructors.entries() {
+            if !known.contains(name) && places.any({ i => t.is_within(known, t.schema.definitions[i]) }) { found.push(name.clone()) }
+        }
+        for name in found { known.insert(name.clone(), round) }
+        round += 1
+        if known.len() == before { return Heights { of_type: known } }
+    }
+}
+
+/// Whether all that `d` must hold is of a known height.
+pub fn Types.is_within(t: Types, known: std.OrderedMap<str, u64>, d: Definition) -> bool {
+    d.fields.all { f => f.when.is_some() || !t.constructors.contains(f.kind) || known.contains(f.kind) }
+}
+
+pub fn Types.lowest(t: Types, h: Heights, name: str) -> Definition {
+    let best = t.schema.definitions[(t.constructors.get_cloned(name) ?? [0])[0]].clone()
+    let least = t.reach_of(h, best)
+    for i in t.constructors.get_cloned(name) ?? [] {
+        let reach = t.reach_of(h, t.schema.definitions[i])
+        if reach < least {
+            least = reach
+            best = t.schema.definitions[i].clone()
+        }
+    }
+    best
+}
+
+pub fn Types.reach_of(t: Types, h: Heights, d: Definition) -> u64 {
+    let most: u64 = 0
+    for f in d.fields {
+        if f.when.is_none() && t.constructors.contains(f.kind) { most = std.num.max(most, 1 + (h.of_type.get_cloned(f.kind) ?? 1_000)) }
+    }
+    most
+}
+
+pub fn Types.sample(t: Types, h: Heights, kind: str, full: bool) -> Sample {
+    if element(kind) is .Some(inner) {
+        if !full { return Sample { source: "[]", wire: "15c4b51c00000000" } }
+        let one = t.sample(h, inner, false)
+        return Sample { source: "[${one.source}]", wire: "15c4b51c01000000${one.wire}" }
+    }
+    let (source, wire) = match kind {
+        "int" => ("-2", "feffffff")
+        "long" => ("-3", "fdffffffffffffff")
+        "double" => ("1.5", "000000000000f83f")
+        "string" => ("\"gore\"", "04676f7265000000")
+        "bytes" => ("[1, 2, 3]", "03010203")
+        "int256" => ("[7; 32]", std.text.repeat("07", 32))
+        "Bool" => ("true", "b5757299")
+        "!X" => ("telegore.api.help.GetConfig {}", "6b18f9c4")
+        _ => return t.sample_of(h, t.lowest(h, kind), kind, false)
+    }
+    Sample { source, wire }
+}
+
+pub fn Types.sample_of(t: Types, h: Heights, d: Definition, owner: str, full: bool) -> Sample {
+    let fields: Vec<str> = []
+    let wire = little_endian(d.id)
+    for f in d.fields {
+        if f.kind == "#" {
+            wire.push(if full { flags_wire(d, f.name) } else { "00000000" })
+            continue
+        }
+        if f.when.is_some() && !full { continue }
+        let name = blood_field(f.name)
+        if f.kind == "true" {
+            fields.push("$name: true")
+            continue
+        }
+        let s = t.sample(h, f.kind, full)
+        wire.push(s.wire)
+        let source = if t.is_boxed(owner, f.kind) { "std.Box.new(${s.source})" } else { s.source }
+        fields.push(if f.when.is_some() { "$name: .Some($source)" } else { "$name: $source" })
+    }
+    let path = blood_path(if owner.is_empty() { d.name } else { owner })
+    if !owner.is_empty() && t.constructors.get_cloned(owner) is .Some(places) && places.len() > 1 {
+        let names = [t.schema.definitions[i].name.clone() for i in places]
+        let labels = variants(owner, names)
+        for i in 0..names.len() {
+            if names[i] == d.name { path.push(".${labels[i]}") }
+        }
+        if fields.is_empty() { return Sample { source: path, wire } }
+    }
+    Sample { source: "$path { ${std.text.join(fields, ", ")} }", wire }
+}
+
+priv fn flags_wire(d: Definition, flags: str) -> str {
+    let bits: u32 = 0
+    for f in d.fields {
+        if f.when is .Some(when) && when.flags == flags { bits = bits | (1 << when.bit) }
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..4 { bytes.push(((bits >> (8 * i.to_u32())) & 0xff).to_u8()) }
+    std.enc.hex_str(bytes)
+}
+
+priv fn little_endian(id: str) -> str { "${id[6..8]}${id[4..6]}${id[2..4]}${id[0..2]}" }

@@ -2,4 +2,5 @@ Package {
     name: "tlgen"
     entry: "tlgen.main"
     caps: [.Fs, .Stdio]
+    test_caps: [.Env]
 }
