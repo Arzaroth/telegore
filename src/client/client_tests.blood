@@ -1,0 +1,178 @@
+namespace telegore
+
+bundle World = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads }
+
+priv const HELLO: u32 = 0xda9b0d0d
+
+priv fn known() -> Identity {
+    Identity { dc: 2, testing: true, key: telegore.mtproto.shared_key(), salt: 5 }
+}
+
+priv fn options(port: u16) -> Options {
+    Options { api_id: 1, testing: true, address: .Some(std.sys.SocketAddr.localhost(port)), timeout_seconds: 1, reconnects: 2 }
+}
+
+priv fn nearest(this: i32) -> telegore.api.NearestDc { telegore.api.NearestDc { country: "FR", this_dc: this, nearest_dc: 4 } }
+
+priv fn answer(this: i32) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(nearest(this)) } }
+
+/// Calls once against a script. Returns the outcome and what the server saw.
+priv fn once(steps: Vec<telegore.mtproto.Step>) -> (Result<telegore.api.NearestDc, Error>, Vec<u32>) needs { World } fails { std.sys.IoError } {
+    let (port, server) = telegore.mtproto.play(steps)?
+    let got = try { ask_nearest(port)? }
+    (got, std.sys.Thread.join(move server))
+}
+
+priv fn ask_nearest(port: u16) -> telegore.api.NearestDc needs { Network } fails { Error } {
+    let client = Client.connect(options(port), .Some(known()))?
+    defer Client.close(move client)
+    client.call(telegore.api.help.GetNearestDc {})?
+}
+
+test "a call gets its typed reply, introduced on the way" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, seen) = once([answer(2)])?
+        assert got is .Ok(reply) && reply == nearest(2)
+        assert seen == [HELLO]
+    }
+}
+
+test "a refusal is an error with its reason" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, _) = once([.Refuse { code: 401, reason: "AUTH_KEY_UNREGISTERED" }])?
+        assert got.err() is .Some(.Refused { code, reason }) && code == 401 && reason == "AUTH_KEY_UNREGISTERED"
+    }
+}
+
+test "a dropped connection is replaced and the call sent again" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, seen) = once([.HangUp, answer(3)])?
+        assert got is .Ok(reply) && reply.this_dc == 3
+        assert seen == [HELLO, HELLO]
+    }
+}
+
+test "a short wait is waited out" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, seen) = once([.Refuse { code: 420, reason: "FLOOD_WAIT_0" }, answer(2)])?
+        assert got.is_ok() && seen.len() == 2
+    }
+}
+
+test "silence ends in a timeout" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, _) = once([.Ignore, .Ignore])?
+        assert got.err() is .Some(.TimedOut)
+    }
+}
+
+test "a server that names an error is believed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, _) = once([.Raw { bytes: [0x6c, 0xfe, 0xff, 0xff] }])?
+        assert got.err() is .Some(.Link { cause: .Transport { code } }) && code == 404
+    }
+}
+
+test "a packet or reply that makes no sense is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (garbage, _) = once([.Raw { bytes: Vec.filled(64, 1) }])?
+        assert garbage.err() is .Some(.Exchange { .. })
+        let (wrong, _) = once([.Answer { body: [1, 2, 3, 4] }])?
+        assert wrong.err() is .Some(.Unreadable { at }) && at == 0
+    }
+}
+
+test "what is said while a call waits is confirmed before the reply" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let update = telegore.tl.encode(telegore.api.Updates.TooLong)
+        let (got, _) = once([.Tell { update }])?
+        assert got.err() is .Some(.Unreadable { .. })
+    }
+}
+
+test "without tries to reconnect the first break is final" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([.HangUp])?
+        let mine = options(port)
+        mine.reconnects = 0
+        let got = try {
+            let client = Client.connect(mine, .Some(known()))?
+            defer Client.close(move client)
+            client.call(telegore.api.help.GetNearestDc {})?
+        }
+        assert got.err() is .Some(.Link { .. })
+        assert std.sys.Thread.join(move server) == [HELLO]
+    }
+}
+
+test "a server that stays away is given up on" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (got, _) = once([.HangUp])?
+        assert got.err() is .Some(.Link { .. })
+    }
+}
+
+priv fn hear(port: u16) -> (Option<telegore.api.Updates>, Option<telegore.api.Updates>) needs { Network } fails { Error } {
+    let client = Client.connect(options(port), .Some(known()))?
+    defer Client.close(move client)
+    let first = client.start(telegore.api.help.GetNearestDc {})?
+    let told = client.next_update(1)?
+    let nothing = client.next_update(0)?
+    let _ = first
+    (told, nothing)
+}
+
+test "what Telegram says unasked is handed over" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([.Tell { update: telegore.tl.encode(telegore.api.Updates.TooLong) }])?
+        let got = try { hear(port)? }
+        let _ = std.sys.Thread.join(move server)
+        assert got is .Ok((.Some(.TooLong), .None))
+    }
+}
+
+test "an update that makes no sense is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([.Tell { update: [9, 9, 9, 9] }])?
+        let got = try { hear(port)? }
+        let _ = std.sys.Thread.join(move server)
+        assert got.err() is .Some(.Unreadable { .. })
+    }
+}
+
+priv fn meet(port: u16) -> (Identity, i32) needs { Network } fails { Error } {
+    let mine = options(port)
+    mine.keys = telegore.mtproto.Server.keys()
+    let client = Client.connect(mine, .None)?
+    defer Client.close(move client)
+    let reply = client.call(telegore.api.help.GetNearestDc {})?
+    (client.identity(), reply.this_dc)
+}
+
+test "a newcomer agrees on a key and can come back with it" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([answer(2)])?
+        let got = try { meet(port)? }
+        let _ = std.sys.Thread.join(move server)
+        assert got is .Ok((who, dc)) && dc == 2 && who.dc == 2 && who.testing && who.key.id != known().key.id
+    }
+}
+
+test "a server whose key is unknown is not trusted" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([answer(2)])?
+        let got = try { Client.close(Client.connect(options(port), .None)?) }
+        let _ = std.sys.Thread.join(move server)
+        assert got.err() is .Some(.Handshake { cause: .UnknownKey })
+    }
+}
+
+test "every data centre has an address, and others have none" {
+    for dc in 1i32..6 { assert address_of(dc, false).is_some() }
+    for dc in 1i32..4 { assert address_of(dc, true).is_some() && address_of(dc, true) != address_of(dc, false) }
+    assert address_of(4, true).is_none() && address_of(0, false).is_none()
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let got = try { Client.close(Client.connect(Options { api_id: 1, dc: 9 }, .None)?) }
+        assert got.err() is .Some(.NoSuchCentre { dc }) && dc == 9
+    }
+}

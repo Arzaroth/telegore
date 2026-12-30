@@ -2,7 +2,6 @@
 namespace telegore
 
 const NS_PER_SECOND: u64 = 1_000_000_000
-const RECONNECTS: u64 = 5
 const HANDSHAKES: u64 = 3
 
 pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
@@ -20,6 +19,12 @@ pub struct Options {
     pub timeout_seconds: u64 = 30
     /// When Telegram asks to wait at most this long, wait and try again instead of failing.
     pub patience_seconds: i64 = 10
+    /// How often to try to get a broken connection back, waiting longer each time.
+    pub reconnects: u64 = 5
+    /// Connect here instead of to Telegram, for a server of your own.
+    pub address: Option<std.sys.SocketAddr> = .None
+    /// Public keys to trust besides Telegram's, for a server of your own.
+    pub keys: Vec<telegore.crypto.RsaKey> = []
 }
 
 /// What to keep to come back without a new handshake or sign-in. Whoever has it has the account.
@@ -46,12 +51,12 @@ pub struct Ticket<C> {
 pub fn Client.connect(options: Options, identity: Option<Identity>) -> Client needs { Network } fails { Error } {
     let dc = if identity is .Some(i) { i.dc } else { options.dc }
     let testing = if identity is .Some(i) { i.testing } else { options.testing }
-    let link = open(dc, testing)?
+    let link = open(options, dc, testing)?
     errdefer telegore.net.Link.close(move link)
     let now = std.sys.Clock.wall()
     let agreed = match identity {
         .Some(i) => telegore.mtproto.Agreed { key: i.key.clone(), salt: i.salt, server_time: (now.ns / NS_PER_SECOND.to_i64()).to_i32() }
-        .None => shake_hands(mut link, dc, options)?
+        .None => shake_hands(mut link, dc, testing, options)?
     }
     let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
     Client {
@@ -158,10 +163,10 @@ priv fn Client.flush(mut c: Client) needs { Network } fails { Error } {
 priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { Network } fails { Error } {
     if cause is .Transport { .. } { fail .Link { cause: cause.clone() } }
     let pause: u64 = NS_PER_SECOND / 4
-    for attempt in 0..RECONNECTS {
-        let fresh = open(c.identity.dc, c.identity.testing) catch {
+    for attempt in 1..c.options.reconnects + 1 {
+        let fresh = open(c.options, c.identity.dc, c.identity.testing) catch {
             e => {
-                if attempt + 1 == RECONNECTS { fail e }
+                if attempt == c.options.reconnects { fail e }
                 std.sys.Clock.sleep(std.time.nanos(pause))
                 pause *= 2
                 continue
@@ -172,10 +177,11 @@ priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { N
         c.exchange.reconnected() catch { _ => fail .NoRandomness }
         return
     }
+    fail .Link { cause: cause.clone() }
 }
 
-priv fn open(dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
-    let .Some(address) = address_of(dc, testing) else { fail .NoSuchCentre { dc } }
+priv fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
+    let .Some(address) = (if o.address.is_some() { o.address } else { address_of(dc, testing) }) else { fail .NoSuchCentre { dc } }
     telegore.net.Link.open(address) catch { cause => fail .Link { cause } }
 }
 
@@ -206,20 +212,21 @@ impl telegore.tl.Call<()> for Nothing {
     fn read_reply(mut wire: telegore.tl.Reader) -> () fails { telegore.tl.Bad } {}
 }
 
-priv fn shake_hands(mut link: telegore.net.Link, dc: i32, o: Options) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
+priv fn shake_hands(mut link: telegore.net.Link, dc: i32, testing: bool, o: Options) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
     for attempt in 1..HANDSHAKES {
-        return agree(mut link, dc, o) catch {
+        return agree(mut link, dc, testing, o) catch {
             Error.Handshake { cause: .Retry } => continue
             e => fail e
         }
     }
-    agree(mut link, dc, o)?
+    agree(mut link, dc, testing, o)?
 }
 
-priv fn agree(mut link: telegore.net.Link, dc: i32, o: Options) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
+priv fn agree(mut link: telegore.net.Link, dc: i32, testing: bool, o: Options) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
     let asked = telegore.mtproto.request_pq() catch { cause => fail .Handshake { cause } }
-    let keys = telegore.crypto.RsaKey.telegram(o.testing)
-    let named = if o.testing { dc + 10_000 } else { dc }
+    let keys = telegore.crypto.RsaKey.telegram(testing)
+    for key in o.keys { keys.push(key.clone()) }
+    let named = if testing { dc + 10_000 } else { dc }
     let offer = ask(mut link, asked.request, o)?
     let requested = asked.request_dh(offer, keys, named) catch { cause => fail .Handshake { cause } }
     let numbers = ask(mut link, requested.request, o)?
