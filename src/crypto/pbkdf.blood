@@ -1,0 +1,18 @@
+namespace telegore.crypto
+
+/// PBKDF2 with HMAC-SHA-512, as much of it as one hash is long (RFC 8018).
+pub fn pbkdf2_sha512(password: [u8], salt: [u8], rounds: u64) -> [u8; 64] requires rounds > 0 {
+    let keyed = std.crypto.HmacSha512.new(password)
+    let first = keyed.fork()
+    first.update(salt)
+    first.update([0u8, 0, 0, 1])
+    let block = first.finish()
+    let out = block
+    for _ in 1..rounds {
+        let next = keyed.fork()
+        next.update(block)
+        block = next.finish()
+        for i in 0..64 { out[i] = out[i] ^ block[i] }
+    }
+    out
+}
