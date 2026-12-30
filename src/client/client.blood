@@ -27,14 +27,6 @@ pub struct Options {
     pub keys: Vec<telegore.crypto.RsaKey> = []
 }
 
-/// What to keep to come back without a new handshake or sign-in. Whoever has it has the account.
-pub struct Identity {
-    pub dc: i32
-    pub testing: bool
-    pub key: telegore.mtproto.AuthKey
-    pub salt: i64
-}
-
 pub linear struct Client {
     priv options: Options
     priv link: telegore.net.Link

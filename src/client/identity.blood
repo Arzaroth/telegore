@@ -1,0 +1,9 @@
+namespace telegore
+
+/// What to keep to come back without a new handshake or sign-in. Whoever has it has the account.
+pub struct Identity {
+    pub dc: i32
+    pub testing: bool
+    pub key: telegore.mtproto.AuthKey
+    pub salt: i64
+}
