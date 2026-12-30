@@ -1,0 +1,6 @@
+Package {
+    name: "telegore"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+}
