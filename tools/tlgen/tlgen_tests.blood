@@ -1,0 +1,70 @@
+namespace tlgen
+
+priv fn generated(definitions: str, path: str) -> str fails { Unreadable, NotFound } {
+    for file in generate(parse("ignored#1 = Ignored;\n---types---\n// layer 9\n$definitions")?) {
+        if file.path == path { return file.text.clone() }
+    }
+    fail NotFound {}
+}
+
+test "the layer is read and what comes before the types is not" {
+    let schema = parse("---functions---\nold#1 = Old;\n---types---\n// layer 238\na#2 = A;\n---functions---\nb#3 = A;\n")?
+    assert schema.layer == 238 && schema.definitions.len() == 2
+    assert !schema.definitions[0].is_method && schema.definitions[1].is_method
+    assert schema.definitions[0].id == "00000002"
+}
+
+test "a line that is not TL is named" {
+    for line in ["a = A;", "a#1 = A", "a#1 b = A;", "a#1 b:flags.x?int = A;", "a#1 b:int;", "a#xyz = A;", "a#123456789 = A;"] {
+        assert (try parse("---types---\n\n$line")).err() is .Some(e) && e.line == 3 && e.text == line
+    }
+}
+
+test "constructors lose what all of them repeat" {
+    assert variants("InputPeer", ["inputPeerEmpty", "inputPeerSelf"]) == ["Empty", "Me"]
+    assert variants("Message", ["messageEmpty", "message"]) == ["Empty", "Message"]
+    assert variants("MessagesFilter", ["inputMessagesFilterUrl", "inputMessagesFilterGif"]) == ["Url", "Gif"]
+    assert variants("JSONValue", ["jsonNull", "jsonBool"]) == ["Null", "Bool"]
+    assert variants("ID", ["ID", "ID64"]) == ["ID", "ID64"]
+    assert variants("auth.SentCode", ["auth.sentCode", "auth.sentCodeSuccess"]) == ["SentCode", "Success"]
+    assert variants("Updates", ["updatesTooLong", "updateShort", "updates"]) == ["TooLong", "UpdateShort", "Updates"]
+}
+
+test "names Blood keeps for itself are changed" {
+    assert blood_field("self") == "is_self" && blood_field("region") == "region_" && blood_field("srp_B") == "srp_b"
+}
+
+test "one constructor makes a struct, several an enum" {
+    let text = generated("a#1 n:int = A;\nbOne#2 = B;\nbTwo#3 x:Vector<long> = B;", "types.blood")?
+    assert text.contains("pub struct A {\n    pub n: i32\n}")
+    assert text.contains("pub enum B {\n    One\n    Two {\n        x: Vec<i64>\n    }\n}")
+    assert text.contains("0x00000003 => {")
+}
+
+test "a namespace gets a directory, a method the type of its reply" {
+    let text = generated("---functions---\nm.get#1 id:long = Vector<int>;", "m/methods.blood")?
+    assert text.contains("namespace telegore.api.m\n")
+    assert text.contains("impl telegore.tl.Call<Vec<i32>> for telegore.api.m.Get {")
+    assert text.contains("telegore.tl.read_vector<i32>(mut wire)?")
+}
+
+test "a method that takes a method answers what that one answers" {
+    let text = generated("---functions---\nwrap#1 {X:Type} query:!X = X;", "methods.blood")?
+    assert text.contains("impl<R, Q: telegore.tl.Call<R>> telegore.tl.Call<R> for telegore.api.Wrap<Q> {")
+}
+
+test "optional fields share bits only if they agree" {
+    let text = generated("a#1 flags:# on:flags.0?true x:flags.1?int y:flags.1?int z:flags.1?true = A;", "types.blood")?
+    assert text.contains("pub on: bool = false")
+    assert text.contains("/// Goes with `y`.\n    pub x: Option<i32> = .None")
+    assert text.contains("telegore.tl.together(value.x.is_some(), value.y.is_some())")
+    assert text.contains("if value.z { telegore.tl.together(true, value.x.is_some()) }")
+    assert text.contains("telegore.tl.flag(value.x.is_some(), 1) | telegore.tl.flag(value.on, 0)")
+}
+
+test "only what holds itself without a vector is boxed, and all that recur are counted" {
+    let text = generated("aEnd#1 = A;\naMore#2 b:B = A;\nb#3 a:A = B;\ncEnd#4 = C;\ncMany#5 all:Vector<C> = C;\nd#6 c:C = D;", "types.blood")?
+    assert text.contains("b: std.Box<telegore.api.B>") && text.contains("a: std.Box<telegore.api.A>")
+    assert text.contains("all: Vec<telegore.api.C>") && text.contains("pub c: telegore.api.C\n")
+    assert std.text.count(text, "wire.descend()?") == 3
+}
