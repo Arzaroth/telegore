@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Write src/api/ from schema/telegram_api.tl"
+set -euo pipefail
+cd tools/tlgen
+blood run tlgen.main

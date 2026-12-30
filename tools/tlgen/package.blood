@@ -1,0 +1,5 @@
+Package {
+    name: "tlgen"
+    entry: "tlgen.main"
+    caps: [.Fs, .Stdio]
+}

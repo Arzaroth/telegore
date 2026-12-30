@@ -1,0 +1,100 @@
+namespace telegore.tl
+
+const VECTOR: u32 = 0x1cb5c415
+const TRUE: u32 = 0x997275b5
+const FALSE: u32 = 0xbc799737
+
+/// A value of Telegram's schema.
+pub trait Object {
+    fn write(value: Self, mut wire: std.bytes.Bytes)
+    fn read(mut wire: Reader) -> Self from {} fails { Bad }
+}
+
+/// A method of Telegram's schema, answered with an `R`.
+pub trait Call<R> {
+    fn write(value: Self, mut wire: std.bytes.Bytes)
+    fn read_reply(mut wire: Reader) -> R from {} fails { Bad }
+}
+
+pub fn encode<T: Object>(value: T) -> Vec<u8> {
+    let wire = std.bytes.Bytes.new()
+    value.write(mut wire)
+    wire.into_vec()
+}
+
+/// Reads a value that nothing may follow.
+pub fn read_last<T: Object>(mut wire: Reader) -> T from {} fails { Bad } {
+    let value = T.read(mut wire)?
+    if wire.remaining() != 0 { fail Bad { at: wire.position() } }
+    value
+}
+
+impl Object for i32 {
+    fn write(value: i32, mut wire: std.bytes.Bytes) { wire.push_u32_le(value.to_u32()) }
+    fn read(mut wire: Reader) -> i32 fails { Bad } { wire.i32()? }
+}
+
+impl Object for i64 {
+    fn write(value: i64, mut wire: std.bytes.Bytes) { wire.push_u64_le(value.to_u64()) }
+    fn read(mut wire: Reader) -> i64 fails { Bad } { wire.i64()? }
+}
+
+impl Object for f64 {
+    fn write(value: f64, mut wire: std.bytes.Bytes) { wire.push_u64_le(value.to_bits()) }
+    fn read(mut wire: Reader) -> f64 fails { Bad } { f64.from_bits(wire.u64()?) }
+}
+
+impl Object for str {
+    fn write(value: str, mut wire: std.bytes.Bytes) { put_bytes(mut wire, std.bytes.of_str(value)) }
+    fn read(mut wire: Reader) -> str fails { Bad } { std.text.from_utf8_lossy(wire.bytes()?) }
+}
+
+impl Object for Vec<u8> {
+    fn write(value: Vec<u8>, mut wire: std.bytes.Bytes) { put_bytes(mut wire, value) }
+    fn read(mut wire: Reader) -> Vec<u8> fails { Bad } { wire.bytes()?.to_vec() }
+}
+
+impl Object for bool {
+    fn write(value: bool, mut wire: std.bytes.Bytes) { wire.push_u32_le(if value { TRUE } else { FALSE }) }
+    fn read(mut wire: Reader) -> bool fails { Bad } {
+        let at = wire.position()
+        match wire.u32()? {
+            TRUE => true
+            FALSE => false
+            _ => fail Bad { at }
+        }
+    }
+}
+
+impl Object for [u8; 32] {
+    fn write(value: [u8; 32], mut wire: std.bytes.Bytes) { wire.push_bytes(value) }
+    fn read(mut wire: Reader) -> [u8; 32] fails { Bad } {
+        let all: [u8; 32] = [0; 32]
+        let from = wire.take(32)?
+        for i in 0..32 { all[i] = from[i] }
+        all
+    }
+}
+
+pub fn write_vector<T: Object>(values: [T], mut wire: std.bytes.Bytes) {
+    wire.push_u32_le(VECTOR)
+    wire.push_u32_le(values.len().to_u32())
+    for value in values { value.write(mut wire) }
+}
+
+pub fn read_vector<T: Object>(mut wire: Reader) -> Vec<T> from {} fails { Bad } {
+    wire.expect(VECTOR)?
+    let all: Vec<T> = []
+    for _ in 0..wire.u32()? { all.push(T.read(mut wire)?) }
+    all
+}
+
+/// Bit `at` of a flags field.
+@inline
+pub fn flag(set: bool, at: u32) -> u32 { if set { 1 << at } else { 0 } }
+
+@inline
+pub fn has(flags: u32, at: u32) -> bool { (flags >> at) & 1 == 1 }
+
+/// Fields that share a bit are all there or none is, which Telegram's format cannot say otherwise.
+pub fn together(a: bool, b: bool) requires a == b {}

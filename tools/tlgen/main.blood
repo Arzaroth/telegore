@@ -1,0 +1,29 @@
+namespace tlgen
+
+const SCHEMA: str = "../../schema/telegram_api.tl"
+const OUTPUT: str = "../../src/api"
+
+/// Writes `src/api/` from the schema. Run it from this directory.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        for file in generate(parse(std.sys.Fs.read_text(SCHEMA)?)?) {
+            let path = "$OUTPUT/${file.path}"
+            std.sys.Fs.make_dir_all(path[..std.text.rfind(path, "/")?])?
+            std.sys.Fs.write(path, std.bytes.of_str(file.text))?
+        }
+        0
+    } catch {
+        Unreadable { line, text } => {
+            std.sys.Stdio.eprintln("$SCHEMA:$line: $text")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write $path")
+            1
+        }
+        std.Malformed { .. } | NotFound {} => {
+            std.sys.Stdio.eprintln("$SCHEMA is not text")
+            1
+        }
+    }
+}

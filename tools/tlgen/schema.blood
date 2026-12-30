@@ -1,0 +1,105 @@
+/// Reads TL, the language Telegram's API is described in: https://core.telegram.org/mtproto/TL
+namespace tlgen
+
+@derive(Show)
+pub struct Unreadable {
+    pub line: u64
+    pub text: str
+}
+
+pub struct Condition {
+    pub flags: str
+    pub bit: u32
+}
+
+pub struct Field {
+    pub name: str
+    pub kind: str
+    pub when: Option<Condition>
+}
+
+pub struct Definition {
+    pub name: str
+    /// Eight hexadecimal digits.
+    pub id: str
+    pub fields: Vec<Field>
+    pub result: str
+    pub is_method: bool
+    /// Whether it takes another method, `{X:Type}` in TL.
+    pub is_generic: bool
+}
+
+pub struct Schema {
+    pub layer: u32
+    pub definitions: Vec<Definition>
+}
+
+/// Everything before the first `---types---` is about TL itself, not the API.
+pub fn parse(source: str) -> Schema fails { Unreadable } {
+    let schema = Schema { layer: 0, definitions: [] }
+    let started = false
+    let is_method = false
+    let number: u64 = 0
+    for raw in source.lines() {
+        number += 1
+        let line = std.text.trim(raw)
+        if line.starts_with("// layer ") {
+            schema.layer = std.num.parse_u32(line[9..]) ?? 0
+        } else if line == "---types---" {
+            started = true
+            is_method = false
+        } else if line == "---functions---" {
+            is_method = true
+        } else if started && !line.is_empty() && !line.starts_with("//") {
+            schema.definitions.push(definition(line, is_method) catch { NotFound {} => fail Unreadable { line: number, text: line } })
+        }
+    }
+    schema
+}
+
+priv fn definition(line: str, is_method: bool) -> Definition fails { NotFound } {
+    let words = std.text.strip_suffix(line, ";")?.split(" ")
+    let (name, id) = cut(words[0], "#")?
+    if id.len() > 8 || !std.enc.is_lower_hex(id) { fail NotFound {} }
+    let d = Definition {
+        name
+        id: "${std.text.repeat("0", 8 - id.len())}$id"
+        fields: []
+        result: ""
+        is_method
+        is_generic: false
+    }
+    let ended = false
+    for word in words[1..] {
+        if word == "=" {
+            ended = true
+        } else if ended {
+            d.result = word.clone()
+        } else if word == "{X:Type}" {
+            d.is_generic = true
+        } else {
+            d.fields.push(field(word)?)
+        }
+    }
+    if d.result.is_empty() { fail NotFound {} }
+    d
+}
+
+priv fn field(word: str) -> Field fails { NotFound } {
+    let (name, rest) = cut(word, ":")?
+    if !rest.contains("?") { return Field { name, kind: rest, when: .None } }
+    let (condition, kind) = cut(rest, "?")?
+    let (flags, bit) = cut(condition, ".")?
+    Field { name, kind, when: .Some(Condition { flags, bit: std.num.parse_u32(bit) ?? { fail NotFound {} } }) }
+}
+
+pub fn cut(text: str, at: str) -> (str, str) fails { NotFound } {
+    let i = std.text.find(text, at)?
+    (text[..i].clone(), text[i + at.len()..].clone())
+}
+
+/// `T` for `Vector<T>`.
+pub fn element(kind: str) -> Option<str> {
+    if !kind.starts_with("Vector<") { return .None }
+    .Some(kind[7..kind.len() - 1].clone())
+}

@@ -1,0 +1,63 @@
+namespace tlgen
+
+/// `messages.sendMessage` as `("messages", "SendMessage")`.
+pub fn split_name(name: str) -> (str, str) {
+    let (space, last) = cut(name, ".") catch { NotFound {} => ("", name.clone()) }
+    (space, pascal(last))
+}
+
+priv fn pascal(name: str) -> str {
+    let out = std.text.upper(name[..1])
+    out.push(name[1..])
+    out
+}
+
+pub fn blood_path(name: str) -> str {
+    let (space, last) = split_name(name)
+    if space.is_empty() { "telegore.api.$last" } else { "telegore.api.$space.$last" }
+}
+
+/// Blood keeps a few of the schema's names for itself.
+pub fn blood_field(name: str) -> str {
+    match name {
+        "self" | "test" | "loop" => "is_$name"
+        "region" => "region_"
+        _ => std.text.lower(name)
+    }
+}
+
+/// What to call each constructor inside its type: its name without what all of them repeat.
+/// `Self` is a word Blood keeps for itself, so that one is `Me`.
+pub fn variants(result: str, constructors: [str]) -> Vec<str> {
+    let (_, base) = split_name(result)
+    let names: Vec<str> = []
+    for c in constructors { names.push(split_name(c).1.clone()) }
+    let shared = shared_words(names)
+    let short: Vec<str> = []
+    for name in names {
+        let prefix = if starts_with_words(name, base) { base } else { shared }
+        let rest = if starts_with_words(name, prefix) { name[prefix.len()..].clone() } else { name.clone() }
+        if rest == "Self" { rest = "Me" }
+        let taken = short.contains(rest) || (rest != name && names.contains(rest))
+        short.push(if rest.is_empty() || std.text.is_ascii_digit(rest.byte(0)) || taken { name.clone() } else { rest })
+    }
+    short
+}
+
+priv fn is_word_start(name: str, at: u64) -> bool {
+    at == name.len() || std.text.is_ascii_upper(name.byte(at)) || std.text.is_ascii_digit(name.byte(at))
+}
+
+priv fn starts_with_words(name: str, prefix: str) -> bool {
+    std.text.starts_with(name, prefix) && is_word_start(name, prefix.len())
+}
+
+priv fn shared_words(names: [str]) -> str {
+    let length = names[0].len()
+    while length > 0 {
+        let prefix = names[0][..length].clone()
+        if names.all({ n => starts_with_words(n, prefix) && n.len() > length }) { return prefix }
+        length -= 1
+    }
+    ""
+}
