@@ -1,155 +1,5 @@
 namespace telegore.mtproto
 
-/// A server that holds its own RSA key, written from the protocol's description to check the
-/// client against something other than itself.
-priv const SERVER_N: str = "bf2cb0cf13512e1c83495dac588582a6c549504a1444ce19a65a2734ca8974f63d6504a901b9495a5a5d554d010f30b215416b1e8575282c2177682c14c042783fca98a21b8ed40a4bb371e3b0e97d517c101d5655a3d18faa702a5385e095f327f98d083ce1f9fe10a4e360f5f0491de27f5a4d3f21d95dcbfbf01054fcb92f053a2efe947f77d0fe1ad49b9cedb74f51bca46575deb019ba1873621d66ec242c3bc043dbbeb38cd5882f7d7a87c10169996f9336a4075cf42f07818a72bcd612796ce3db190e4b6bbfbd9763f21576cb34d2834aa04d1c4b1c312191b2be71599be891eaccc2f3041f841b359d41c3eb0337bd5aa8f59575bee4b5e48edf2f"
-priv const SERVER_D: str = "66731bb98d3f96f77ebfe56c43f0208920f6de0924fd8e799e7577c749b70a301fccb007a63dd67a8e2cb056d8f77c002375f062e5e0580bf64f584b2f3fad1f66083b6dbc58f9771f0466473ffa90c70736579279c895b868fd3d218f8040bb9333a009c71eceeb019e6b9ffd8cac92505c31576e3ac493088ad626da74a90405a319ab136a4d4cd5511c8cf26974d91f05f57acb483e972df0f42186dd309f1b0dbf2173d1c547c774874bbff4f5ef4738bb71ba39d24dc87b7fb75396fd513339571f1884a56e67612457e4b3f9deecc72c6573c15d72bc2df473834ae303d649cceea0c957a8176a5bf3a43697ea16b9c284f50bec076a7f17fc43182e51"
-priv const PRIME: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
-
-priv const PQ: [u8; 8] = b"\x14\x68\xb7\x66\xab\xd9\x0e\x2d"
-
-priv struct Server {
-    nonce: Vec<u8> = []
-    server_nonce: Vec<u8>
-    new_nonce: Vec<u8> = []
-    secret: Vec<u8>
-    prime: Vec<u8>
-    g: u32 = 3
-    dc: i32 = 0
-    shared: Vec<u8> = []
-}
-
-priv fn hex(text: str) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let _ = out.push_hex_decoded(text) ?? 0
-    out
-}
-
-priv fn number(bytes: [u8]) -> telegore.crypto.U2048 {
-    telegore.crypto.U2048.from_be(bytes) ?? telegore.crypto.U2048.from_u64(0)
-}
-
-priv fn modulus(bytes: [u8]) -> telegore.crypto.Modulus fails { NotFound } {
-    let .Some(m) = telegore.crypto.Modulus.new(number(bytes)) else { fail NotFound {} }
-    m
-}
-
-priv fn Server.new() -> Server {
-    Server { server_nonce: Vec.filled(16, 0x5e), secret: Vec.filled(256, 0x37), prime: hex(PRIME) }
-}
-
-priv fn Server.keys() -> Vec<telegore.crypto.RsaKey> {
-    let keys = telegore.crypto.RsaKey.telegram(true)
-    if telegore.crypto.RsaKey.new(hex(SERVER_N)) is .Some(key) { keys.push(key) }
-    keys
-}
-
-priv fn Server.answer_pq(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad } {
-    let r = telegore.tl.Reader.new(request)
-    r.expect(0xbe7e8ef1)?
-    s.nonce = r.take(16)?.to_vec()
-    let out = std.bytes.Bytes.new()
-    out.push_u32_le(0x05162463)
-    out.push_bytes(s.nonce)
-    out.push_bytes(s.server_nonce)
-    telegore.tl.put_bytes(mut out, PQ)
-    out.push_u32_le(0x1cb5c415)
-    out.push_u32_le(2)
-    out.push_u64_le(42)
-    out.push_u64_le(Server.keys()[1].fingerprint)
-    out.into_vec()
-}
-
-priv fn Server.answer_dh(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
-    let r = telegore.tl.Reader.new(request)
-    r.expect(0xd712e4be)?
-    r.expect_bytes(s.nonce)?
-    r.expect_bytes(s.server_nonce)?
-    let p = r.bytes()?.to_vec()
-    let q = r.bytes()?.to_vec()
-    assert r.u64()? == Server.keys()[1].fingerprint
-    let whole = modulus(hex(SERVER_N))?.power(number(r.bytes()?), hex(SERVER_D)).to_be()
-    let mask = std.crypto.sha256(whole[32..])
-    let one_time: [u8; 32] = [0; 32]
-    for i in 0..32 { one_time[i] = whole[i] ^ mask[i] }
-    let body = whole[32..].to_vec()
-    telegore.crypto.Aes256.new(one_time).ige_decrypt([0u8; 32], mut body)
-    let data: Vec<u8> = [body[191 - i] for i in 0..192]
-    let proof = std.crypto.Sha256.new()
-    proof.update(one_time)
-    proof.update(data)
-    assert proof.finish()[..] == body[192..]
-
-    let inner = telegore.tl.Reader.new(data)
-    inner.expect(0xa9f55f95)?
-    let pq = inner.bytes()?.to_vec()
-    inner.expect_bytes([4u8])?
-    inner.expect_bytes(p)?
-    let _ = inner.take(3)?
-    inner.expect_bytes([4u8])?
-    inner.expect_bytes(q)?
-    let _ = inner.take(3)?
-    assert pq[..] == PQ[..]
-    inner.expect_bytes(s.nonce)?
-    inner.expect_bytes(s.server_nonce)?
-    s.new_nonce = inner.take(32)?.to_vec()
-    s.dc = inner.i32()?
-
-    let answer = std.bytes.Bytes.new()
-    answer.push_u32_le(0xb5890dba)
-    answer.push_bytes(s.nonce)
-    answer.push_bytes(s.server_nonce)
-    answer.push_u32_le(s.g)
-    telegore.tl.put_bytes(mut answer, s.prime)
-    telegore.tl.put_bytes(mut answer, s.share()?)
-    answer.push_u32_le(1_700_000_000)
-    let sealed = std.bytes.Bytes.new()
-    sealed.push_bytes(std.crypto.sha1(answer))
-    sealed.push_bytes(answer)
-    while sealed.len() % 16 != 0 { sealed.push_byte(0xaa) }
-    let (aes, iv) = temporary_key(s.new_nonce, s.server_nonce)
-    let size = sealed.len()
-    aes.ige_encrypt(iv, mut sealed.slice_mut(0, size))
-    let out = std.bytes.Bytes.new()
-    out.push_u32_le(0xd0e8075c)
-    out.push_bytes(s.nonce)
-    out.push_bytes(s.server_nonce)
-    telegore.tl.put_bytes(mut out, sealed)
-    out.into_vec()
-}
-
-priv fn Server.share(s: Server) -> Vec<u8> fails { NotFound } {
-    modulus(s.prime)?.power(telegore.crypto.U2048.from_u64(s.g.to_u64()), s.secret).to_be()[..].to_vec()
-}
-
-priv fn Server.accept(mut s: Server, request: Vec<u8>, id: u32, step: u8) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
-    let r = telegore.tl.Reader.new(request)
-    r.expect(0xf5045f1f)?
-    r.expect_bytes(s.nonce)?
-    r.expect_bytes(s.server_nonce)?
-    let sealed = r.bytes()?.to_vec()
-    let (aes, iv) = temporary_key(s.new_nonce, s.server_nonce)
-    aes.ige_decrypt(iv, mut sealed)
-    let plain = sealed[20..].to_vec()
-    let inner = telegore.tl.Reader.new(plain)
-    inner.expect(0x6643b654)?
-    inner.expect_bytes(s.nonce)?
-    inner.expect_bytes(s.server_nonce)?
-    assert inner.u64()? == 0
-    let g_b = number(inner.bytes()?)
-    assert std.crypto.sha1(sealed[20..20 + inner.position()])[..] == sealed[..20]
-    s.shared = modulus(s.prime)?.power(g_b, s.secret).to_be()[..].to_vec()
-    let proof = s.new_nonce.clone()
-    proof.push(step)
-    for x in std.crypto.sha1(s.shared)[..8] { proof.push(x) }
-    let out = std.bytes.Bytes.new()
-    out.push_u32_le(id)
-    out.push_bytes(s.nonce)
-    out.push_bytes(s.server_nonce)
-    out.push_bytes(std.crypto.sha1(proof)[4..])
-    out.into_vec()
-}
-
 test "both sides end with the same key" {
     provide { std.sys.Random.Live } {
         let s = Server.new()
@@ -229,4 +79,10 @@ test "the prime we trust unproved is a safe prime" {
     let bases = [telegore.crypto.U2048.from_u64(p) for p in SMALL_PRIMES]
     assert std.crypto.sha256(prime.to_be()) == KNOWN_PRIME
     assert prime.is_probable_prime(bases) && prime.half().is_probable_prime(bases)
+}
+
+test "a generator is accepted only where it is a square" {
+    let prime = number(hex(PRIME))
+    let accepted = [g for g in 1i32..9 if is_safe_group(prime, g)]
+    assert accepted == [3, 4, 7]
 }

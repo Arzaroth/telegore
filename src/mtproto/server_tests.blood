@@ -1,0 +1,366 @@
+/// Pretend servers for the tests, written from the protocol's description.
+namespace telegore.mtproto
+
+/// A server that holds its own RSA key, written from the protocol's description to check the
+/// client against something other than itself.
+priv const SERVER_N: str = "bf2cb0cf13512e1c83495dac588582a6c549504a1444ce19a65a2734ca8974f63d6504a901b9495a5a5d554d010f30b215416b1e8575282c2177682c14c042783fca98a21b8ed40a4bb371e3b0e97d517c101d5655a3d18faa702a5385e095f327f98d083ce1f9fe10a4e360f5f0491de27f5a4d3f21d95dcbfbf01054fcb92f053a2efe947f77d0fe1ad49b9cedb74f51bca46575deb019ba1873621d66ec242c3bc043dbbeb38cd5882f7d7a87c10169996f9336a4075cf42f07818a72bcd612796ce3db190e4b6bbfbd9763f21576cb34d2834aa04d1c4b1c312191b2be71599be891eaccc2f3041f841b359d41c3eb0337bd5aa8f59575bee4b5e48edf2f"
+priv const SERVER_D: str = "66731bb98d3f96f77ebfe56c43f0208920f6de0924fd8e799e7577c749b70a301fccb007a63dd67a8e2cb056d8f77c002375f062e5e0580bf64f584b2f3fad1f66083b6dbc58f9771f0466473ffa90c70736579279c895b868fd3d218f8040bb9333a009c71eceeb019e6b9ffd8cac92505c31576e3ac493088ad626da74a90405a319ab136a4d4cd5511c8cf26974d91f05f57acb483e972df0f42186dd309f1b0dbf2173d1c547c774874bbff4f5ef4738bb71ba39d24dc87b7fb75396fd513339571f1884a56e67612457e4b3f9deecc72c6573c15d72bc2df473834ae303d649cceea0c957a8176a5bf3a43697ea16b9c284f50bec076a7f17fc43182e51"
+priv const PRIME: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
+
+priv const PQ: [u8; 8] = b"\x14\x68\xb7\x66\xab\xd9\x0e\x2d"
+
+pub struct Server {
+    nonce: Vec<u8> = []
+    server_nonce: Vec<u8>
+    new_nonce: Vec<u8> = []
+    secret: Vec<u8>
+    prime: Vec<u8>
+    g: u32 = 3
+    dc: i32 = 0
+    shared: Vec<u8> = []
+}
+
+priv fn hex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text) ?? 0
+    out
+}
+
+priv fn number(bytes: [u8]) -> telegore.crypto.U2048 {
+    telegore.crypto.U2048.from_be(bytes) ?? telegore.crypto.U2048.from_u64(0)
+}
+
+priv fn modulus(bytes: [u8]) -> telegore.crypto.Modulus fails { NotFound } {
+    let .Some(m) = telegore.crypto.Modulus.new(number(bytes)) else { fail NotFound {} }
+    m
+}
+
+pub fn Server.new() -> Server {
+    Server { server_nonce: Vec.filled(16, 0x5e), secret: Vec.filled(256, 0x37), prime: hex(PRIME) }
+}
+
+pub fn Server.keys() -> Vec<telegore.crypto.RsaKey> {
+    let keys = telegore.crypto.RsaKey.telegram(true)
+    if telegore.crypto.RsaKey.new(hex(SERVER_N)) is .Some(key) { keys.push(key) }
+    keys
+}
+
+pub fn Server.answer_pq(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(request)
+    r.expect(0xbe7e8ef1)?
+    s.nonce = r.take(16)?.to_vec()
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x05162463)
+    out.push_bytes(s.nonce)
+    out.push_bytes(s.server_nonce)
+    telegore.tl.put_bytes(mut out, PQ)
+    out.push_u32_le(0x1cb5c415)
+    out.push_u32_le(2)
+    out.push_u64_le(42)
+    out.push_u64_le(Server.keys()[1].fingerprint)
+    out.into_vec()
+}
+
+pub fn Server.answer_dh(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
+    let r = telegore.tl.Reader.new(request)
+    r.expect(0xd712e4be)?
+    r.expect_bytes(s.nonce)?
+    r.expect_bytes(s.server_nonce)?
+    let p = r.bytes()?.to_vec()
+    let q = r.bytes()?.to_vec()
+    assert r.u64()? == Server.keys()[1].fingerprint
+    let whole = modulus(hex(SERVER_N))?.power(number(r.bytes()?), hex(SERVER_D)).to_be()
+    let mask = std.crypto.sha256(whole[32..])
+    let one_time: [u8; 32] = [0; 32]
+    for i in 0..32 { one_time[i] = whole[i] ^ mask[i] }
+    let body = whole[32..].to_vec()
+    telegore.crypto.Aes256.new(one_time).ige_decrypt([0u8; 32], mut body)
+    let data: Vec<u8> = [body[191 - i] for i in 0..192]
+    let proof = std.crypto.Sha256.new()
+    proof.update(one_time)
+    proof.update(data)
+    assert proof.finish()[..] == body[192..]
+
+    let inner = telegore.tl.Reader.new(data)
+    inner.expect(0xa9f55f95)?
+    let pq = inner.bytes()?.to_vec()
+    inner.expect_bytes([4u8])?
+    inner.expect_bytes(p)?
+    let _ = inner.take(3)?
+    inner.expect_bytes([4u8])?
+    inner.expect_bytes(q)?
+    let _ = inner.take(3)?
+    assert pq[..] == PQ[..]
+    inner.expect_bytes(s.nonce)?
+    inner.expect_bytes(s.server_nonce)?
+    s.new_nonce = inner.take(32)?.to_vec()
+    s.dc = inner.i32()?
+
+    let answer = std.bytes.Bytes.new()
+    answer.push_u32_le(0xb5890dba)
+    answer.push_bytes(s.nonce)
+    answer.push_bytes(s.server_nonce)
+    answer.push_u32_le(s.g)
+    telegore.tl.put_bytes(mut answer, s.prime)
+    telegore.tl.put_bytes(mut answer, s.share()?)
+    answer.push_u32_le(1_700_000_000)
+    let sealed = std.bytes.Bytes.new()
+    sealed.push_bytes(std.crypto.sha1(answer))
+    sealed.push_bytes(answer)
+    while sealed.len() % 16 != 0 { sealed.push_byte(0xaa) }
+    let (aes, iv) = temporary_key(s.new_nonce, s.server_nonce)
+    let size = sealed.len()
+    aes.ige_encrypt(iv, mut sealed.slice_mut(0, size))
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0xd0e8075c)
+    out.push_bytes(s.nonce)
+    out.push_bytes(s.server_nonce)
+    telegore.tl.put_bytes(mut out, sealed)
+    out.into_vec()
+}
+
+pub fn Server.share(s: Server) -> Vec<u8> fails { NotFound } {
+    modulus(s.prime)?.power(telegore.crypto.U2048.from_u64(s.g.to_u64()), s.secret).to_be()[..].to_vec()
+}
+
+pub fn Server.accept(mut s: Server, request: Vec<u8>, id: u32, step: u8) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
+    let r = telegore.tl.Reader.new(request)
+    r.expect(0xf5045f1f)?
+    r.expect_bytes(s.nonce)?
+    r.expect_bytes(s.server_nonce)?
+    let sealed = r.bytes()?.to_vec()
+    let (aes, iv) = temporary_key(s.new_nonce, s.server_nonce)
+    aes.ige_decrypt(iv, mut sealed)
+    let plain = sealed[20..].to_vec()
+    let inner = telegore.tl.Reader.new(plain)
+    inner.expect(0x6643b654)?
+    inner.expect_bytes(s.nonce)?
+    inner.expect_bytes(s.server_nonce)?
+    assert inner.u64()? == 0
+    let g_b = number(inner.bytes()?)
+    assert std.crypto.sha1(sealed[20..20 + inner.position()])[..] == sealed[..20]
+    s.shared = modulus(s.prime)?.power(g_b, s.secret).to_be()[..].to_vec()
+    let proof = s.new_nonce.clone()
+    proof.push(step)
+    for x in std.crypto.sha1(s.shared)[..8] { proof.push(x) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(id)
+    out.push_bytes(s.nonce)
+    out.push_bytes(s.server_nonce)
+    out.push_bytes(std.crypto.sha1(proof)[4..])
+    out.into_vec()
+}
+
+pub struct Peer {
+    key: AuthKey
+    session: i64
+    next: i64
+}
+
+const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+
+pub fn shared_key() -> AuthKey {
+    let bytes: [u8; 256] = [0; 256]
+    for i in 0..256 { bytes[i] = (i * 7 % 256).to_u8() }
+    AuthKey.new(bytes)
+}
+
+priv fn begin() -> (Session, Peer) needs { std.sys.Random } fails { std.os.Errno } {
+    let s = Session.new(Agreed { key: shared_key(), salt: 5, server_time: 1_700_000_100 }, NOW)?
+    let id = s.id
+    (s, Peer { key: shared_key(), session: id, next: (1_700_000_100 << 32) | 1 })
+}
+
+pub fn Peer.id(mut p: Peer) -> i64 {
+    p.next += 4
+    p.next
+}
+
+pub fn Peer.wrap(p: Peer, id: i64, sequence: i32, body: [u8]) -> std.bytes.Bytes {
+    let owned = std.bytes.Bytes.new()
+    owned.push_bytes(body)
+    let padding: Vec<u8> = []
+    for _ in 0..padding_for(body.len()) { padding.push(9) }
+    seal(p.key, .ToClient, 5, p.session, Message { id, sequence, body: owned }, padding)
+}
+
+pub fn Peer.say(mut p: Peer, body: [u8]) -> std.bytes.Bytes {
+    let id = p.id()
+    p.wrap(id, 1, body)
+}
+
+priv fn words(all: [u32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for w in all { out.push_u32_le(w) }
+    out
+}
+
+priv fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
+
+priv fn result(request: i64, body: [u8]) -> std.bytes.Bytes {
+    let out = words([RPC_RESULT])
+    long(mut out, request)
+    out.push_bytes(body)
+    out
+}
+
+/// The ids and bodies inside a packet we sent.
+priv fn inside(p: Peer, packet: [u8]) -> Vec<(i64, i32, Vec<u8>)> fails { PacketError, telegore.tl.Bad } {
+    let m = open(p.key, .ToServer, p.session, packet)?
+    let body = m.body.view_of().to_vec()
+    let r = telegore.tl.Reader.new(body)
+    if std.bytes.load_u32_le(m.body, 0) != CONTAINER { return [(m.id, m.sequence, m.body.view_of().to_vec())] }
+    let _ = r.u32()?
+    let all: Vec<(i64, i32, Vec<u8>)> = []
+    for _ in 0..r.u32()? {
+        let id = r.i64()?
+        let sequence = r.i32()?
+        let length = r.u32()?.to_u64()
+        all.push((id, sequence, r.take(length)?.to_vec()))
+    }
+    all
+}
+
+/// What the pretend server does with a call.
+pub enum Step {
+    Answer { body: Vec<u8> }
+    Refuse { code: i32, reason: str }
+    /// Say something first, then answer with it as well.
+    Tell { update: Vec<u8> }
+    Ignore
+    HangUp
+    /// Send these bytes as a whole packet, then hang up.
+    Raw { bytes: Vec<u8> }
+}
+
+/// A server on this machine that follows a script. It shakes hands when asked to.
+pub struct Script {
+    listener: std.os.Fd
+    steps: Vec<Step>
+}
+
+/// Listens, then serves on a thread. Returns the port and the thread, which ends with what each
+/// call began with.
+pub fn play(steps: Vec<Step>) -> (u16, std.sys.Thread<Vec<u32>>) needs { std.sys.Net, std.sys.Threads } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(listener) catch { e => { std.sys.Net.close_quiet(move listener)
+        fail e } }
+    match std.sys.Thread.spawn(Script { listener: move listener, steps: steps.clone() }, { move s => run_script(move s) }) {
+        .Ok(thread) => (port, move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Script { listener: unused, steps: _ } = move arg
+            std.sys.Net.close_quiet(move unused)
+            fail error
+        }
+    }
+}
+
+priv fn run_script(move s: Script) -> Vec<u32> needs { std.sys.Net } {
+    let Script { listener, steps } = move s
+    let host = Host { steps, server: Server.new(), peer: Peer { key: shared_key(), session: 0, next: (1_700_000_100 << 32) | 1 } }
+    while host.at < host.steps.len() {
+        let lives = try {
+            host.serve(listener)?
+            true
+        } catch { _ => false }
+        if !lives { break }
+    }
+    std.sys.Net.close_quiet(move listener)
+    host.calls
+}
+
+pub struct Host {
+    steps: Vec<Step>
+    at: u64 = 0
+    server: Server
+    peer: Peer
+    shaken: u64 = 0
+    calls: Vec<u32> = []
+}
+
+/// One connection, until a step hangs up or the client does.
+pub fn Host.serve(mut h: Host, listener: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError, PacketError, telegore.tl.Bad, NotFound } {
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    fill(fd, mut got, 4)?
+    got.consume(4)
+    loop {
+        fill(fd, mut got, 4)?
+        let size = std.bytes.load_u32_le(got, 0).to_u64()
+        fill(fd, mut got, 4 + size)?
+        let packet = got.view_of()[4..4 + size].to_vec()
+        got.consume(4 + size)
+        if std.bytes.load_u64_le(packet, 0) == 0 {
+            put_frame(fd, plain(NOW, h.shake(open_plain(packet)?)?))?
+            continue
+        }
+        if !h.obey(fd, packet)? { return }
+    }
+}
+
+pub fn Host.shake(mut h: Host, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
+    h.shaken += 1
+    match h.shaken {
+        1 => h.server.answer_pq(request)?
+        2 => h.server.answer_dh(request)?
+        _ => {
+            let verdict = h.server.accept(request, DH_GEN_OK, 1)?
+            let key: [u8; 256] = [0; 256]
+            for i in 0..256 { key[i] = h.server.shared[i] }
+            h.peer.key = AuthKey.new(key)
+            verdict
+        }
+    }
+}
+
+/// Whether to go on with this connection.
+pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { std.sys.Net } fails { std.sys.IoError, PacketError, telegore.tl.Bad } {
+    h.peer.session = session_in(h.peer.key, packet)
+    for (id, sequence, body) in inside(h.peer, packet)? {
+        if sequence % 2 == 0 || h.at >= h.steps.len() { continue }
+        h.calls.push(std.bytes.load_u32_le(body, 0))
+        let step = h.steps[h.at].clone()
+        h.at += 1
+        match step {
+            .Answer { body: answer } => put_frame(fd, h.peer.say(result(id, answer)))?
+            .Refuse { code, reason } => {
+                let refusal = words([RPC_ERROR, code.to_u32()])
+                telegore.tl.put_bytes(mut refusal, std.bytes.of_str(reason))
+                put_frame(fd, h.peer.say(result(id, refusal)))?
+            }
+            .Tell { update } => {
+                put_frame(fd, h.peer.say(update))?
+                put_frame(fd, h.peer.say(result(id, update)))?
+            }
+            .Ignore => {}
+            .HangUp => return false
+            .Raw { bytes } => {
+                put_frame(fd, bytes)?
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn session_in(key: AuthKey, packet: Vec<u8>) -> i64 {
+    let (aes, iv) = packet_key(key, .ToServer, packet[8..24])
+    let body = packet[24..].to_vec()
+    aes.ige_decrypt(iv, mut body)
+    std.bytes.load_u64_le(body, 8).to_i64()
+}
+
+priv fn put_frame(fd: std.os.Fd, packet: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let framed = std.bytes.Bytes.new()
+    framed.push_u32_le(packet.len().to_u32())
+    framed.push_bytes(packet)
+    std.sys.Net.send(fd, framed)?
+}
+
+priv fn fill(fd: std.os.Fd, mut got: std.bytes.Bytes, size: u64) needs { std.sys.Net } fails { std.sys.IoError, NotFound } {
+    while got.len() < size {
+        if std.sys.Net.recv(fd, mut got)? == 0 { fail NotFound {} }
+    }
+}
