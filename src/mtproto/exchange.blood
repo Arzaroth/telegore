@@ -1,0 +1,153 @@
+namespace telegore.mtproto
+
+const ACKNOWLEDGE_AT: u64 = 16
+
+/// What became of a call.
+pub enum Outcome {
+    Answered { body: Vec<u8> }
+    Refused { code: i32, reason: str }
+}
+
+/// A session with its unanswered calls. It decides what to send and never sends: the caller takes
+/// packets from [[telegore.mtproto.Exchange.outgoing]] and brings back what arrives.
+pub struct Exchange {
+    priv session: Session
+    /// Put in front of the first call on a connection, to say who is calling.
+    priv introduction: Vec<u8>
+    priv introduced: bool = false
+    /// Calls told to wait at most this long are sent again without asking anyone.
+    priv patience_seconds: i64
+    priv calls: u64 = 0
+    priv sent: std.BTreeMap<i64, Call>
+    priv postponed: Vec<Call> = []
+    priv outcomes: std.BTreeMap<u64, Outcome>
+    priv packets: std.VecDeque<std.bytes.Bytes>
+    priv updates: std.VecDeque<Vec<u8>>
+}
+
+priv struct Call {
+    number: u64
+    body: Vec<u8>
+    sequence: i32 = 0
+    introduces: bool = false
+    /// Not before this time.
+    due: std.time.Timestamp
+}
+
+pub fn Exchange.new(session: Session, introduction: Vec<u8>, patience_seconds: i64) -> Exchange {
+    Exchange {
+        session: session.clone()
+        introduction: introduction.clone()
+        patience_seconds
+        sent: std.BTreeMap.new()
+        outcomes: std.BTreeMap.new()
+        packets: std.VecDeque.new()
+        updates: std.VecDeque.new()
+    }
+}
+
+/// The salt to keep for next time.
+pub fn Exchange.salt(x: Exchange) -> i64 { x.session.salt }
+
+/// Queues a serialized method and returns its number, to ask for the outcome with.
+pub fn Exchange.call(mut x: Exchange, now: std.time.Timestamp, body: Vec<u8>) -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    x.calls += 1
+    x.queue(now, Call { number: x.calls, body: body.clone(), due: now })?
+    x.calls
+}
+
+/// The outcome of a call, once and when there is one.
+pub fn Exchange.outcome(mut x: Exchange, number: u64) -> Option<Outcome> { x.outcomes.remove(number) }
+
+/// The next packet to send.
+pub fn Exchange.outgoing(mut x: Exchange) -> Option<std.bytes.Bytes> { x.packets.pop_front() }
+
+/// Something the server said unasked, still serialized.
+pub fn Exchange.update(mut x: Exchange) -> Option<Vec<u8>> { x.updates.pop_front() }
+
+/// How many calls have no outcome yet.
+pub fn Exchange.unanswered(x: Exchange) -> u64 { x.sent.len() + x.postponed.len() }
+
+/// Queues again what was in flight on a connection that broke.
+pub fn Exchange.reconnected(mut x: Exchange) needs { std.sys.Random } fails { std.os.Errno } {
+    x.packets.clear()
+    x.introduced = false
+    for (message, c) in x.sent.entries_cloned() { x.packets.push_back(x.session.repeat(message, c.sequence, x.whole(c))?) }
+}
+
+/// Sends the postponed calls that are due. Returns when the next one is.
+pub fn Exchange.wake(mut x: Exchange, now: std.time.Timestamp) -> Option<std.time.Timestamp> needs { std.sys.Random } fails { std.os.Errno } {
+    let next: Option<std.time.Timestamp> = .None
+    for c in std.mem.take(mut x.postponed) {
+        if c.due.ns <= now.ns {
+            x.queue(now, c.clone())?
+            continue
+        }
+        if next is .Some(t) && t.ns <= c.due.ns {} else { next = .Some(c.due) }
+        x.postponed.push(c.clone())
+    }
+    next
+}
+
+/// Queues the acknowledgements that are due, for a connection about to go quiet.
+pub fn Exchange.settle(mut x: Exchange, now: std.time.Timestamp) needs { std.sys.Random } fails { std.os.Errno } {
+    if x.session.acknowledge(now)? is .Some(packet) { x.packets.push_back(packet) }
+}
+
+@derive(Show)
+pub enum ExchangeError {
+    Packet { cause: PacketError }
+    /// The server will never take our messages in this session.
+    Rejected { code: i32 }
+    NoRandomness
+}
+
+pub fn Exchange.receive(mut x: Exchange, now: std.time.Timestamp, packet: [u8]) needs { std.sys.Random } fails { ExchangeError } {
+    for event in x.session.receive(now, packet) catch { cause => fail .Packet { cause } } {
+        match event {
+            .Answer { request, body } => {
+                if x.sent.remove(request) is .Some(c) { x.outcomes.insert(c.number, .Answered { body: body.clone() }) }
+            }
+            .Refused { request, code, reason } => {
+                let .Some(c) = x.sent.remove(request) else { continue }
+                match wait_of(code, reason) {
+                    .Some(seconds) if seconds <= x.patience_seconds => {
+                        c.due = std.time.Timestamp { ns: now.ns + seconds * NS_PER_SECOND }
+                        x.postponed.push(c)
+                    }
+                    _ => x.outcomes.insert(c.number, .Refused { code, reason: reason.clone() })
+                }
+            }
+            .Resend { message } => {
+                let .Some(c) = x.sent.remove(message) else { continue }
+                x.queue(now, c) catch { _ => fail .NoRandomness }
+            }
+            .Rejected { code, .. } => fail .Rejected { code }
+            .Update { body } => x.updates.push_back(body.clone())
+            .Renewed | .Pong { .. } => {}
+        }
+    }
+    if x.session.owed() >= ACKNOWLEDGE_AT { x.settle(now) catch { _ => fail .NoRandomness } }
+}
+
+/// How long a refusal asks to wait, as in `FLOOD_WAIT_12`.
+pub fn wait_of(code: i32, reason: str) -> Option<i64> {
+    if code != 420 { return .None }
+    let at = std.text.rfind(reason, "_") catch { NotFound {} => return .None }
+    .Some(std.text.parse_i64(reason[at + 1..]) ?? { return .None })
+}
+
+priv fn Exchange.queue(mut x: Exchange, now: std.time.Timestamp, move c: Call) needs { std.sys.Random } fails { std.os.Errno } {
+    c.introduces = !x.introduced
+    x.introduced = true
+    let sent = x.session.send(now, x.whole(c))?
+    c.sequence = sent.sequence
+    x.sent.insert(sent.message, c)
+    x.packets.push_back(sent.packet)
+}
+
+priv fn Exchange.whole(x: Exchange, c: Call) -> Vec<u8> {
+    let whole: Vec<u8> = if c.introduces { x.introduction.clone() } else { [] }
+    whole.append_copy(c.body)
+    whole
+}

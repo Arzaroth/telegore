@@ -312,3 +312,131 @@ test "a plain message comes back whole" {
         assert std.bytes.load_u64_le(packet, 8) >> 32 == 1_700_000_000
     }
 }
+
+priv fn talk(patience: i64) -> (Exchange, Peer) needs { std.sys.Random } fails { std.os.Errno } {
+    let (s, p) = begin()?
+    (Exchange.new(s, words([0xaa]).into_vec(), patience), p)
+}
+
+priv fn later(seconds: i64) -> std.time.Timestamp { std.time.Timestamp { ns: NOW.ns + seconds * NS_PER_SECOND } }
+
+/// The one message in the next packet, which must be there.
+priv fn next(mut x: Exchange, p: Peer) -> (i64, i32, Vec<u8>) fails { PacketError, telegore.tl.Bad, NotFound } {
+    let .Some(packet) = x.outgoing() else { fail NotFound {} }
+    inside(p, packet)?[0].clone()
+}
+
+test "only the first call on a connection says who is calling" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        x.call(NOW, words([1]).into_vec())?
+        x.call(NOW, words([2]).into_vec())?
+        assert next(mut x, p)?.2 == words([0xaa, 1]).into_vec()
+        assert next(mut x, p)?.2 == words([2]).into_vec()
+        assert x.outgoing().is_none() && x.unanswered() == 2
+    }
+}
+
+test "answers reach their calls in any order, once" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        let a = x.call(NOW, words([1]).into_vec())?
+        let b = x.call(NOW, words([2]).into_vec())?
+        let first = next(mut x, p)?.0
+        let second = next(mut x, p)?.0
+        x.receive(NOW, p.say(result(second, words([20]))))?
+        assert x.outcome(a).is_none()
+        x.receive(NOW, p.say(result(first, words([10]))))?
+        assert x.outcome(a) is .Some(.Answered { body }) && body == words([10]).into_vec()
+        assert x.outcome(b) is .Some(.Answered { body }) && body == words([20]).into_vec()
+        assert x.outcome(b).is_none() && x.unanswered() == 0
+    }
+}
+
+test "a broken connection repeats what was in flight, as it was" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        x.call(NOW, words([1]).into_vec())?
+        let before = next(mut x, p)?
+        x.reconnected()?
+        let after = next(mut x, p)?
+        assert after.0 == before.0 && after.1 == before.1 && after.2 == before.2
+        x.call(NOW, words([2]).into_vec())?
+        assert next(mut x, p)?.2 == words([0xaa, 2]).into_vec()
+    }
+}
+
+priv fn flood(request: i64, reason: str) -> std.bytes.Bytes {
+    let refusal = words([RPC_ERROR, 420])
+    telegore.tl.put_bytes(mut refusal, std.bytes.of_str(reason))
+    result(request, refusal)
+}
+
+test "a short wait is waited out, a long one is told" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(5)?
+        let n = x.call(NOW, words([1]).into_vec())?
+        x.receive(NOW, p.say(flood(next(mut x, p)?.0, "FLOOD_WAIT_3")))?
+        assert x.outcome(n).is_none()
+        assert x.wake(later(1))? == .Some(later(3))
+        assert x.outgoing().is_none()
+        assert x.wake(later(3))?.is_none()
+        let again = next(mut x, p)?
+        x.receive(later(3), p.say(flood(again.0, "FLOOD_WAIT_60")))?
+        assert x.outcome(n) is .Some(.Refused { code, reason }) && code == 420 && reason == "FLOOD_WAIT_60"
+    }
+}
+
+test "waits are read from the reason" {
+    assert wait_of(420, "FLOOD_WAIT_12") == .Some(12)
+    assert wait_of(420, "FLOOD_PREMIUM_WAIT_7") == .Some(7)
+    assert wait_of(420, "FROZEN_METHOD_INVALID").is_none()
+    assert wait_of(420, "FROZEN").is_none()
+    assert wait_of(400, "FLOOD_WAIT_12").is_none()
+}
+
+test "a call the server did not take is sent under a new id" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        x.call(NOW, words([1]).into_vec())?
+        let first = next(mut x, p)?.0
+        for code in [TOO_LATE, TOO_OLD] {
+            let bad = words([BAD_MESSAGE])
+            long(mut bad, first)
+            bad.push_u32_le(1)
+            bad.push_u32_le(code.to_u32())
+            x.receive(NOW, p.say(bad))?
+            let again = next(mut x, p)?.0
+            assert again != first
+            first = again
+        }
+    }
+}
+
+test "updates queue up, and many of them are acknowledged unasked" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        for i in 0..ACKNOWLEDGE_AT {
+            assert x.outgoing().is_none()
+            x.receive(NOW, p.say(words([i.to_u32() + 100])))?
+        }
+        assert std.bytes.load_u32_le(next(mut x, p)?.2, 0) == ACKS
+        assert x.update() == .Some(words([100]).into_vec())
+        assert x.update() == .Some(words([101]).into_vec())
+        x.settle(NOW)?
+        assert x.outgoing().is_none()
+    }
+}
+
+test "a session the server will not have is reported" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        x.call(NOW, words([1]).into_vec())?
+        let bad = words([BAD_MESSAGE])
+        long(mut bad, next(mut x, p)?.0)
+        bad.push_u32_le(1)
+        bad.push_u32_le(32)
+        assert (try x.receive(NOW, p.say(bad))).err() is .Some(.Rejected { code }) && code == 32
+        assert (try x.receive(NOW, [1u8, 2])).err() is .Some(.Packet { .. })
+    }
+}
