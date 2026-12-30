@@ -1,0 +1,20 @@
+namespace telegore
+
+const PORT: u16 = 443
+
+/// Where to find data centre `dc` before Telegram has said so itself. Test servers are apart from
+/// the real ones: accounts and keys of one do not exist on the other.
+pub fn address_of(dc: i32, testing: bool) -> Option<std.sys.SocketAddr> {
+    let octets: [u8; 4] = match (testing, dc) {
+        (true, 1) => [149, 154, 175, 10]
+        (true, 2) => [149, 154, 167, 40]
+        (true, 3) => [149, 154, 175, 117]
+        (false, 1) => [149, 154, 175, 50]
+        (false, 2) => [149, 154, 167, 51]
+        (false, 3) => [149, 154, 175, 100]
+        (false, 4) => [149, 154, 167, 91]
+        (false, 5) => [149, 154, 171, 5]
+        _ => return .None
+    }
+    .Some(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), PORT))
+}

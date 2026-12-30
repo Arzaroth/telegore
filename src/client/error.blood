@@ -1,0 +1,18 @@
+namespace telegore
+
+@derive(Show)
+pub enum Error {
+    /// Telegram refused the call. `reason` is one of its names, such as `PEER_ID_INVALID`:
+    /// <https://core.telegram.org/api/errors>
+    Refused { code: i32, reason: str }
+    /// No answer in time. The call may still have been carried out.
+    TimedOut
+    Link { cause: telegore.net.LinkError }
+    Handshake { cause: telegore.mtproto.HandshakeError }
+    Exchange { cause: telegore.mtproto.ExchangeError }
+    /// A reply that does not match the schema, `at` bytes in.
+    Unreadable { at: u64 }
+    NoSuchCentre { dc: i32 }
+    /// The system gave no random bytes.
+    NoRandomness
+}
