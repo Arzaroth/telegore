@@ -1,0 +1,44 @@
+namespace telegore.api
+
+priv fn text(words: str) -> RichText { .Plain { text: words.clone() } }
+
+test "a message with everything nested in it comes back the same" {
+    let page = Page {
+        url: "https://example.org"
+        blocks: [
+            .Paragraph { text: .Concat { texts: [text("a"), .Bold { text: std.Box.new(text("b")) }] } }
+            .Cover { cover: std.Box.new(PageBlock.Divider) }
+        ]
+        photos: []
+        documents: []
+    }
+    let web = WebPage.WebPage { id: 9, url: "https://example.org", display_url: "example.org", hash: 0, cached_page: .Some(page) }
+    let message = Message.Message {
+        out: true
+        id: 7
+        peer_id: .User { user_id: 1 << 40 }
+        date: 1_700_000_000
+        message: "look at this"
+        media: .Some(.WebPage { webpage: web, safe: true })
+        views: .Some(3)
+        forwards: .Some(0)
+        effect: .Some(5)
+    }
+    let data = telegore.tl.encode(message)
+    let wire = telegore.tl.Reader.new(data)
+    let back: Message = telegore.tl.read_last(mut wire)?
+    assert back == message
+}
+
+test "a call names its method, and its reply has the right type" {
+    let wire = std.bytes.Bytes.new()
+    let call = telegore.api.messages.SendMessage { peer: .Me, message: "hello", random_id: 7, silent: true }
+    call.write(mut wire)
+    let data = wire.into_vec()
+    let r = telegore.tl.Reader.new(data)
+    r.expect(0xfef48f62)?
+    assert r.u32()? == 1 << 5
+    r.expect(0x7da07ec9)?
+    assert r.bytes()? == std.bytes.of_str("hello")
+    assert r.i64()? == 7 && r.remaining() == 0
+}
