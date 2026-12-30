@@ -259,7 +259,7 @@ priv fn unshift_rows(mut q: [u64; 8]) {
     }
 }
 
-/// Every byte replaced by the one one row below it in its column.
+/// Every byte replaced by the one a row below it in its column.
 @inline
 priv fn row_down(x: u64) -> u64 { ((x >> 4) & HIGH_TWELVE) | ((x & LOW_NIBBLE) << 12) }
 
