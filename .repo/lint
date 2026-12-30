@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+.repo/generated
+blood check --all-errors
+(cd tools/tlgen && blood check --all-errors)

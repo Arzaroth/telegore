@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Runs every test as one program under kcov and measures the lines they reach.
+
+`blood test` builds without line information, so a copy of each package gets its tests turned into
+functions of a program. A function no test reaches is not compiled at all and would go missing from
+the report. Its lines count as missed here.
+
+The generated types have twenty times the lines of the rest, so each side has to reach FLOOR alone.
+
+    .repo/coverage [--summary]    Without --summary, less than FLOOR fails.
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as xml
+from collections import defaultdict
+from pathlib import Path
+
+FLOOR = 0.98
+GENERATED = Path("src/api")
+PACKAGES = {
+    "telegore": (Path("."), "src", ["Clock", "Net", "Poll", "Random", "Stdio", "Threads"]),
+    "tlgen": (Path("tools/tlgen"), ".", ["Env", "Fs", "Stdio"]),
+}
+TEST = re.compile(r'^test "(.*)" \{$')
+FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
+CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
+PER_PART = 60
+
+
+def run(*command, cwd):
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+    if result.returncode:
+        sys.exit(f"coverage: {' '.join(map(str, command[:4]))} failed\n{(result.stdout + result.stderr)[-4000:]}")
+
+
+def as_functions(path, checks, needs):
+    """Keeps every line where it was."""
+    lines = path.read_text().split("\n")
+    space = next(line.split()[1] for line in lines if line.startswith("namespace "))
+    inside = False
+    for number, line in enumerate(lines):
+        if TEST.match(line):
+            name = f"check_{len(checks)}"
+            checks.append(f"{space}.{name}")
+            # The failure is for tests that have none, since a `catch` with nothing to catch is refused.
+            can_fail = f"{space.split('.')[0]}.covered.can_fail(false)?"
+            lines[number] = f"pub fn {name}() {needs} {{ try {{ {can_fail}"
+            inside = True
+        elif inside and line == "}":
+            lines[number] = "} catch { _ => { assert false } } }"
+            inside = False
+        elif inside:
+            lines[number] = re.sub(r"\bprovide \{ std\.sys\.[^}]* \} \{", "if true {", line)
+    path.write_text("\n".join(lines))
+
+
+def program(package, checks, needs):
+    """In parts, for one function calling thousands of others is slow to compile."""
+    parts = [checks[at : at + PER_PART] for at in range(0, len(checks), PER_PART)]
+    text = [f"namespace {package}.covered"]
+    text += ["pub fn can_fail(now: bool) fails { std.NotFound } { if now { fail std.NotFound {} } }"]
+    text += [f"pub fn main() -> u8 {needs} {{"]
+    text += [f"    part_{number}()" for number in range(len(parts))] + ["    0", "}"]
+    for number, part in enumerate(parts):
+        text += [f"priv fn part_{number}() {needs} {{", *(f"    {check}()" for check in part), "}"]
+    return "\n".join(text) + "\n"
+
+
+def measure(package, folder, sources, services, work):
+    """The hits of each line that was compiled, by file."""
+    tree = work / package
+    tree.mkdir(parents=True)
+    for name in ("package.blood", "workspace.blood"):
+        if (folder / name).exists():
+            manifest = (folder / name).read_text()
+            if extra := re.search(r"\n *test_caps: \[(.*)\]", manifest):
+                manifest = manifest.replace(extra[0], "").replace(" caps: [", f" caps: [{extra[1]}, ")
+            (tree / name).write_text(manifest)
+    checks = []
+    needs = f"needs {{ {', '.join(f'std.sys.{name}' for name in services)} }}"
+    for source in sorted((folder / sources).rglob("*.blood")):
+        copy = tree / source.relative_to(folder)
+        if source.name in ("package.blood", "workspace.blood"):
+            continue
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if is_test := source.name.endswith("_tests.blood"):
+            copy = copy.with_name(source.name.replace("_tests.", "_checks."))  # Builds leave tests out.
+        shutil.copy(source, copy)
+        if is_test:
+            as_functions(copy, checks, needs)
+    (tree / "covered.blood").write_text(program(package, checks, needs))
+    run("blood", "build", f"{package}.covered.main", "--dev", "--symbols", "-o", "covered", cwd=tree)
+    run("kcov", f"--include-path={tree.resolve()}", "report", "./covered", cwd=tree)
+    hits = defaultdict(lambda: defaultdict(int))
+    root = xml.parse(tree / "report/covered/cobertura.xml")
+    base = Path(root.findtext(".//source"))
+    for file in root.iter("class"):
+        path = folder / (base / file.get("filename")).resolve().relative_to(tree.resolve())
+        for line in file.iter("line"):
+            hits[path][int(line.get("number"))] += int(line.get("hits"))
+    return hits
+
+
+def functions(path):
+    """The first and last line of each function with a body."""
+    lines = path.read_text().split("\n")
+    for number, line in enumerate(lines, 1):
+        start = FUNCTION.match(CLAUSE.sub("", line))
+        if not start:
+            continue
+        if line.count("{") == line.count("}"):
+            yield number, number
+            continue
+        closing = start[1] + "}"
+        yield number, next(at for at in range(number, len(lines)) if lines[at] == closing) + 1
+
+
+def main():
+    work = Path("target/coverage")
+    shutil.rmtree(work, ignore_errors=True)
+    totals = {"written": [0, 0], "generated": [0, 0]}
+    for package, (folder, sources, services) in PACKAGES.items():
+        hits = measure(package, folder, sources, services, work)
+        for path in sorted((folder / sources).rglob("*.blood")):
+            if path.name.endswith("_tests.blood") or path.name in ("package.blood", "workspace.blood"):
+                continue
+            lines = dict(hits.get(path, {}))
+            for first, last in functions(path):
+                if not any(first <= number <= last for number in lines):
+                    lines.update(dict.fromkeys(range(first, last + 1), 0))
+            missed = [number for number, count in sorted(lines.items()) if not count]
+            side = totals["generated" if path.is_relative_to(GENERATED) else "written"]
+            side[0] += len(lines) - len(missed)
+            side[1] += len(lines)
+            if missed:
+                print(f"{path}: not covered: {' '.join(map(str, missed))[:400]}")
+    low = []
+    for side, (hit, total) in totals.items():
+        if not total:
+            sys.exit(f"coverage: no {side} code was measured")
+        print(f"{side}: {100 * hit / total:.2f}% of {total} lines")
+        if hit < FLOOR * total:
+            low.append(side)
+    if low and sys.argv[1:] != ["--summary"]:
+        sys.exit(f"coverage: below {FLOOR:.0%}: {', '.join(low)}")
+
+
+if __name__ == "__main__":
+    main()

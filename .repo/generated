@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fails when src/api/ is not what the schema gives, and writes the tests that come with it.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/tools/tlgen"
+ln -s "$PWD/schema" "$work/schema"
+(cd tools/tlgen && blood build tlgen.main --dev -o "$work/tools/tlgen/tlgen")
+(cd "$work/tools/tlgen" && ./tlgen)
+rm -rf src/api/samples
+mv "$work/src/api/samples" src/api/samples
+if ! diff -rq --exclude=samples --exclude=api_tests.blood src/api "$work/src/api"; then
+  echo "src/api/ differs from the schema. Run mise run generate." >&2
+  exit 1
+fi
