@@ -1,7 +1,3 @@
 [tools]
-"conda:clang" = "22.1.8"
 "conda:lld" = { version = "22.1.8", os = ["linux"] }
 "github:anomalyco/blood" = "0.0.28"
-
-[env]
-BLOOD_CC = { value = "{{ tools['conda:clang'].path }}/bin/clang", tools = true }
