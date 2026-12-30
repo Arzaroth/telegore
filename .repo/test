@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 .repo/generated
+.repo/linker
 blood test
 (cd tools/tlgen && blood test)
 if command -v kcov >/dev/null; then
