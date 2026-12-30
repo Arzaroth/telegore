@@ -56,7 +56,8 @@ priv fn result(request: i64, body: [u8]) -> std.bytes.Bytes {
 /// The ids and bodies inside a packet we sent.
 priv fn inside(p: Peer, packet: [u8]) -> Vec<(i64, i32, Vec<u8>)> fails { PacketError, telegore.tl.Bad } {
     let m = open(p.key, .ToServer, p.session, packet)?
-    let r = telegore.tl.Reader.new(m.body)
+    let body = m.body.view_of().to_vec()
+    let r = telegore.tl.Reader.new(body)
     if std.bytes.load_u32_le(m.body, 0) != CONTAINER { return [(m.id, m.sequence, m.body.view_of().to_vec())] }
     let _ = r.u32()?
     let all: Vec<(i64, i32, Vec<u8>)> = []

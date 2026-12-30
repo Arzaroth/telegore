@@ -44,7 +44,7 @@ priv fn Server.keys() -> Vec<telegore.crypto.RsaKey> {
     keys
 }
 
-priv fn Server.answer_pq(mut s: Server, request: [u8]) -> std.bytes.Bytes fails { telegore.tl.Bad } {
+priv fn Server.answer_pq(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(request)
     r.expect(0xbe7e8ef1)?
     s.nonce = r.take(16)?.to_vec()
@@ -57,10 +57,10 @@ priv fn Server.answer_pq(mut s: Server, request: [u8]) -> std.bytes.Bytes fails 
     out.push_u32_le(2)
     out.push_u64_le(42)
     out.push_u64_le(Server.keys()[1].fingerprint)
-    out
+    out.into_vec()
 }
 
-priv fn Server.answer_dh(mut s: Server, request: [u8]) -> std.bytes.Bytes fails { telegore.tl.Bad, NotFound } {
+priv fn Server.answer_dh(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
     let r = telegore.tl.Reader.new(request)
     r.expect(0xd712e4be)?
     r.expect_bytes(s.nonce)?
@@ -115,14 +115,14 @@ priv fn Server.answer_dh(mut s: Server, request: [u8]) -> std.bytes.Bytes fails 
     out.push_bytes(s.nonce)
     out.push_bytes(s.server_nonce)
     telegore.tl.put_bytes(mut out, sealed)
-    out
+    out.into_vec()
 }
 
 priv fn Server.share(s: Server) -> Vec<u8> fails { NotFound } {
     modulus(s.prime)?.power(telegore.crypto.U2048.from_u64(s.g.to_u64()), s.secret).to_be()[..].to_vec()
 }
 
-priv fn Server.accept(mut s: Server, request: [u8], id: u32, step: u8) -> std.bytes.Bytes fails { telegore.tl.Bad, NotFound } {
+priv fn Server.accept(mut s: Server, request: Vec<u8>, id: u32, step: u8) -> Vec<u8> fails { telegore.tl.Bad, NotFound } {
     let r = telegore.tl.Reader.new(request)
     r.expect(0xf5045f1f)?
     r.expect_bytes(s.nonce)?
@@ -130,7 +130,8 @@ priv fn Server.accept(mut s: Server, request: [u8], id: u32, step: u8) -> std.by
     let sealed = r.bytes()?.to_vec()
     let (aes, iv) = temporary_key(s.new_nonce, s.server_nonce)
     aes.ige_decrypt(iv, mut sealed)
-    let inner = telegore.tl.Reader.new(sealed[20..])
+    let plain = sealed[20..].to_vec()
+    let inner = telegore.tl.Reader.new(plain)
     inner.expect(0x6643b654)?
     inner.expect_bytes(s.nonce)?
     inner.expect_bytes(s.server_nonce)?
@@ -146,7 +147,7 @@ priv fn Server.accept(mut s: Server, request: [u8], id: u32, step: u8) -> std.by
     out.push_bytes(s.nonce)
     out.push_bytes(s.server_nonce)
     out.push_bytes(std.crypto.sha1(proof)[4..])
-    out
+    out.into_vec()
 }
 
 test "both sides end with the same key" {
@@ -217,7 +218,7 @@ test "a changed answer is refused" {
         let s = Server.new()
         let a = request_pq()?
         let b = a.request_dh(s.answer_pq(a.request)?, Server.keys(), 2)?
-        let answer = s.answer_dh(b.request)?.into_vec()
+        let answer = s.answer_dh(b.request)?
         answer[200] = answer[200] ^ 1
         assert (try b.propose_key(answer)).err() == .Some(HandshakeError.Malformed)
     }

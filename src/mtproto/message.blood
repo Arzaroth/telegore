@@ -136,7 +136,8 @@ pub fn plain(now: std.time.Timestamp, body: [u8]) -> std.bytes.Bytes {
 }
 
 pub fn open_plain(packet: [u8]) -> Vec<u8> fails { telegore.tl.Bad } {
-    let r = telegore.tl.Reader.new(packet)
+    let whole = packet.to_vec()
+    let r = telegore.tl.Reader.new(whole)
     if r.u64()? != 0 { fail telegore.tl.Bad { at: 0 } }
     let _ = r.take(8)?
     let length = r.u32()?

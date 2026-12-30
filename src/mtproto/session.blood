@@ -110,11 +110,11 @@ pub fn Session.acknowledge(mut s: Session, now: std.time.Timestamp) -> Option<st
 pub fn Session.receive(mut s: Session, now: std.time.Timestamp, packet: [u8]) -> Vec<Event> fails { PacketError } {
     let m = open(s.key, .ToClient, s.id, packet)?
     let events: Vec<Event> = []
-    s.read_message(now, m.id, m.sequence, m.body, 0, mut events) catch { _ => fail .Malformed }
+    s.read_message(now, m.id, m.sequence, m.body.into_vec(), 0, mut events) catch { _ => fail .Malformed }
     events
 }
 
-priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, sequence: i32, body: [u8], depth: u64, mut events: Vec<Event>) fails { telegore.tl.Bad } {
+priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, sequence: i32, body: Vec<u8>, depth: u64, mut events: Vec<Event>) fails { telegore.tl.Bad } {
     if id & 1 == 0 || depth > 2 { fail telegore.tl.Bad { at: 0 } }
     if sequence & 1 == 1 { s.unacknowledged.push(id) }
     if id <= s.forgotten || s.seen.contains(id) { return }
@@ -129,7 +129,7 @@ priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, s
                 let inner_id = r.i64()?
                 let inner_sequence = r.i32()?
                 let length = r.u32()?.to_u64()
-                s.read_message(now, inner_id, inner_sequence, r.take(length)?, depth + 1, mut events)?
+                s.read_message(now, inner_id, inner_sequence, r.take(length)?.to_vec(), depth + 1, mut events)?
             }
         }
         GZIP_PACKED => {
@@ -139,7 +139,7 @@ priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, s
         }
         RPC_RESULT => {
             let request = r.i64()?
-            events.push(read_result(request, r.rest())?)
+            events.push(read_result(request, r.rest().to_vec())?)
         }
         NEW_SESSION => {
             let _ = r.take(16)?
@@ -175,11 +175,11 @@ priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, s
         }
         NEW_DETAILED_INFO => s.expect(r.i64()?)
         ACKS | FUTURE_SALTS | RESEND_REQUEST | STATE_REQUEST | STATE_INFO | ALL_STATE_INFO => {}
-        _ => events.push(.Update { body: body.to_vec() })
+        _ => events.push(.Update { body: body.clone() })
     }
 }
 
-priv fn read_result(request: i64, body: [u8]) -> Event fails { telegore.tl.Bad } {
+priv fn read_result(request: i64, body: Vec<u8>) -> Event fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(body)
     match r.u32()? {
         RPC_ERROR => {
@@ -187,7 +187,7 @@ priv fn read_result(request: i64, body: [u8]) -> Event fails { telegore.tl.Bad }
             .Refused { request, code, reason: std.text.from_utf8_lossy(r.bytes()?) }
         }
         GZIP_PACKED => .Answer { request, body: gunzip(r.bytes()?)? }
-        _ => .Answer { request, body: body.to_vec() }
+        _ => .Answer { request, body: body.clone() }
     }
 }
 

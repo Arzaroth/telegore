@@ -32,19 +32,19 @@ pub enum HandshakeError {
 }
 
 pub struct PqRequested {
-    pub request: std.bytes.Bytes
+    pub request: Vec<u8>
     priv nonce: Vec<u8>
 }
 
 pub struct DhRequested {
-    pub request: std.bytes.Bytes
+    pub request: Vec<u8>
     priv nonce: Vec<u8>
     priv server_nonce: Vec<u8>
     priv new_nonce: Vec<u8>
 }
 
 pub struct KeyProposed {
-    pub request: std.bytes.Bytes
+    pub request: Vec<u8>
     priv nonce: Vec<u8>
     priv server_nonce: Vec<u8>
     priv new_nonce: Vec<u8>
@@ -68,11 +68,11 @@ pub fn request_pq() -> PqRequested needs { std.sys.Random } fails { HandshakeErr
     let request = std.bytes.Bytes.new()
     request.push_u32_le(REQ_PQ_MULTI)
     request.push_bytes(nonce)
-    PqRequested { request, nonce }
+    PqRequested { request: request.into_vec(), nonce }
 }
 
 /// `dc` is the number of the data centre, plus 10000 on the test servers.
-pub fn PqRequested.request_dh(p: PqRequested, answer: [u8], keys: [telegore.crypto.RsaKey], dc: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
+pub fn PqRequested.request_dh(p: PqRequested, answer: Vec<u8>, keys: [telegore.crypto.RsaKey], dc: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
     let offer = read_pq(answer, p.nonce) catch { _ => fail .Malformed }
     let .Some(chosen) = keys.find_index({ k => offer.fingerprints.contains(k.fingerprint) }) else { fail .UnknownKey }
     let .Some((small, large)) = telegore.crypto.factor(offer.pq) else { fail .Malformed }
@@ -96,10 +96,10 @@ pub fn PqRequested.request_dh(p: PqRequested, answer: [u8], keys: [telegore.cryp
     put_number(mut request, large)
     request.push_u64_le(keys[chosen].fingerprint)
     telegore.tl.put_bytes(mut request, sealed)
-    DhRequested { request, nonce: p.nonce.clone(), server_nonce: offer.server_nonce, new_nonce }
+    DhRequested { request: request.into_vec(), nonce: p.nonce.clone(), server_nonce: offer.server_nonce, new_nonce }
 }
 
-pub fn DhRequested.propose_key(d: DhRequested, answer: [u8]) -> KeyProposed needs { std.sys.Random } fails { HandshakeError } {
+pub fn DhRequested.propose_key(d: DhRequested, answer: Vec<u8>) -> KeyProposed needs { std.sys.Random } fails { HandshakeError } {
     let (aes, iv) = temporary_key(d.new_nonce, d.server_nonce)
     let offer = read_dh(answer, d, aes, iv) catch { _ => fail .Malformed }
     let .Some(prime) = telegore.crypto.U2048.from_be(offer.prime) else { fail .UnsafeParameters }
@@ -129,7 +129,7 @@ pub fn DhRequested.propose_key(d: DhRequested, answer: [u8]) -> KeyProposed need
     request.push_bytes(d.server_nonce)
     telegore.tl.put_bytes(mut request, sealed)
     KeyProposed {
-        request
+        request: request.into_vec()
         nonce: d.nonce.clone()
         server_nonce: d.server_nonce.clone()
         new_nonce: d.new_nonce.clone()
@@ -138,7 +138,7 @@ pub fn DhRequested.propose_key(d: DhRequested, answer: [u8]) -> KeyProposed need
     }
 }
 
-pub fn KeyProposed.finish(k: KeyProposed, answer: [u8]) -> Agreed fails { HandshakeError } {
+pub fn KeyProposed.finish(k: KeyProposed, answer: Vec<u8>) -> Agreed fails { HandshakeError } {
     let verdict = read_verdict(answer, k) catch { _ => fail .Malformed }
     if verdict != DH_GEN_OK { fail .Retry }
     let salt = std.bytes.load_u64_le(k.new_nonce, 0) ^ std.bytes.load_u64_le(k.server_nonce, 0)
@@ -151,7 +151,7 @@ priv struct PqOffer {
     fingerprints: Vec<u64>
 }
 
-priv fn read_pq(answer: [u8], nonce: [u8]) -> PqOffer fails { telegore.tl.Bad } {
+priv fn read_pq(answer: Vec<u8>, nonce: [u8]) -> PqOffer fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(answer)
     r.expect(RES_PQ)?
     r.expect_bytes(nonce)?
@@ -173,7 +173,7 @@ priv struct DhOffer {
     server_time: i32
 }
 
-priv fn read_dh(answer: [u8], d: DhRequested, aes: telegore.crypto.Aes256, iv: [u8]) -> DhOffer fails { telegore.tl.Bad } {
+priv fn read_dh(answer: Vec<u8>, d: DhRequested, aes: telegore.crypto.Aes256, iv: [u8]) -> DhOffer fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(answer)
     r.expect(SERVER_DH_PARAMS_OK)?
     r.expect_bytes(d.nonce)?
@@ -182,7 +182,8 @@ priv fn read_dh(answer: [u8], d: DhRequested, aes: telegore.crypto.Aes256, iv: [
     if sealed.len() % 16 != 0 || sealed.len() < 32 { fail telegore.tl.Bad { at: r.position() } }
     aes.ige_decrypt(iv, mut sealed)
 
-    let inner = telegore.tl.Reader.new(sealed[20..])
+    let plain = sealed[20..].to_vec()
+    let inner = telegore.tl.Reader.new(plain)
     inner.expect(SERVER_DH_INNER_DATA)?
     inner.expect_bytes(d.nonce)?
     inner.expect_bytes(d.server_nonce)?
@@ -198,7 +199,7 @@ priv fn read_dh(answer: [u8], d: DhRequested, aes: telegore.crypto.Aes256, iv: [
 }
 
 /// The verdict's constructor, once its proof that the server holds the same key is checked.
-priv fn read_verdict(answer: [u8], k: KeyProposed) -> u32 fails { telegore.tl.Bad } {
+priv fn read_verdict(answer: Vec<u8>, k: KeyProposed) -> u32 fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(answer)
     let id = r.u32()?
     let number: u8 = match id {

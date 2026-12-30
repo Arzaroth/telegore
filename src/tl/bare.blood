@@ -2,6 +2,7 @@
 namespace telegore.tl
 
 const LONG_LENGTH: u8 = 254
+const DEPTH_MAX: u64 = 100
 
 /// Data that ends early or holds something the schema does not allow, `at` bytes in.
 @derive(Copy, Eq, Show)
@@ -23,11 +24,12 @@ pub fn put_bytes(mut out: std.bytes.Bytes, data: [u8]) requires data.len() < 1 <
 
 /// Reads one value after another. Everything it returns as `[u8]` borrows the input.
 pub struct Reader {
-    priv data: [u8]
-    priv at: u64
+    priv data: view Vec<u8>
+    priv at: u64 = 0
+    priv depth: u64 = 0
 }
 
-pub fn Reader.new(data: [u8]) -> Reader { Reader { data, at: 0 } }
+pub fn Reader.new(data: Vec<u8>) -> Reader { Reader { data } }
 
 pub fn Reader.position(r: Reader) -> u64 { r.at }
 
@@ -79,3 +81,11 @@ pub fn Reader.expect_bytes(mut r: Reader, wanted: [u8]) fails { Bad } {
     let start = r.at
     if !std.crypto.ct_eq(r.take(wanted.len())?, wanted) { fail Bad { at: start } }
 }
+
+/// Counts a value that may hold others of its kind, so that no input can exhaust the stack.
+pub fn Reader.descend(mut r: Reader) fails { Bad } {
+    if r.depth == DEPTH_MAX { fail Bad { at: r.at } }
+    r.depth += 1
+}
+
+pub fn Reader.ascend(mut r: Reader) requires r.depth > 0 { r.depth -= 1 }
