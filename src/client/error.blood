@@ -13,6 +13,10 @@ pub enum Error {
     /// A reply that does not match the schema, `at` bytes in.
     Unreadable { at: u64 }
     NoSuchCentre { dc: i32 }
+    /// Telegram asks for something this library cannot do yet.
+    Unsupported { what: str }
+    /// The numbers for a password check would give the password away, so it was not used.
+    UnsafePasswordCheck
     /// The system gave no random bytes.
     NoRandomness
 }

@@ -1,9 +1,39 @@
 namespace telegore
 
+const MARK: u32 = 0x31726774
+const SIZE: u64 = 273
+const CHECK: u64 = 8
+
 /// What to keep to come back without a new handshake or sign-in. Whoever has it has the account.
 pub struct Identity {
     pub dc: i32
     pub testing: bool
     pub key: telegore.mtproto.AuthKey
     pub salt: i64
+}
+
+/// The identity as bytes, for a file that only the user can read.
+pub fn Identity.to_bytes(i: Identity) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(MARK)
+    out.push_byte(if i.testing { 1 } else { 0 })
+    out.push_u32_le(i.dc.to_u32())
+    out.push_u64_le(i.salt.to_u64())
+    out.push_bytes(i.key.expose())
+    out.push_bytes(std.crypto.sha256(out.view_of())[..CHECK])
+    out.into_vec()
+}
+
+/// Nothing if these are not the bytes of an identity, or if some got lost or changed.
+pub fn Identity.from_bytes(bytes: [u8]) -> Option<Identity> {
+    if bytes.len() != SIZE + CHECK || std.bytes.load_u32_le(bytes, 0) != MARK { return .None }
+    if std.crypto.sha256(bytes[..SIZE])[..CHECK] != bytes[SIZE..] { return .None }
+    let key: [u8; 256] = [0; 256]
+    for n in 0..256 { key[n] = bytes[17 + n] }
+    .Some(Identity {
+        dc: std.bytes.load_u32_le(bytes, 5).to_i32()
+        testing: bytes[4] == 1
+        key: telegore.mtproto.AuthKey.new(key)
+        salt: std.bytes.load_u64_le(bytes, 9).to_i64()
+    })
 }

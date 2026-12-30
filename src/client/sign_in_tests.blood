@@ -1,0 +1,133 @@
+namespace telegore
+
+bundle Stage = { Network, std.sys.Threads }
+
+priv fn connected(steps: Vec<telegore.mtproto.Step>) -> (Client, std.sys.Thread<Vec<u32>>) needs { Stage } fails { Error, std.sys.IoError } {
+    let (port, server) = telegore.mtproto.play(steps)?
+    let who = Identity { dc: 2, testing: true, key: telegore.mtproto.shared_key(), salt: 5 }
+    let options = Options { api_id: 1, api_hash: "hash", testing: true, address: .Some(std.sys.SocketAddr.localhost(port)), timeout_seconds: 2, reconnects: 1, keys: telegore.mtproto.Server.keys() }
+    let client = Client.connect(options, .Some(who)) catch {
+        e => {
+            let _ = std.sys.Thread.join(move server)
+            fail e
+        }
+    }
+    (move client, move server)
+}
+
+priv fn done(move client: Client, move server: std.sys.Thread<Vec<u32>>) -> u64 needs { Stage } {
+    Client.close(move client)
+    std.sys.Thread.join(move server).len()
+}
+
+priv fn someone() -> telegore.api.User { .Empty { id: 7 } }
+
+priv fn reply<T: telegore.tl.Object>(value: T) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(value) } }
+
+priv fn welcome() -> telegore.mtproto.Step { reply(telegore.api.auth.Authorization.Authorization { user: someone() }) }
+
+priv fn code_sent(hash: str) -> telegore.mtproto.Step {
+    reply(telegore.api.auth.SentCode.SentCode { type: .App { length: 5 }, phone_code_hash: hash.clone(), next_type: .Some(.Sms), timeout: .Some(60) })
+}
+
+priv fn refused(code: i32, reason: str) -> telegore.mtproto.Step { .Refuse { code, reason: reason.clone() } }
+
+priv fn challenge(id: i64) -> telegore.mtproto.Step {
+    let prime = std.enc.hex_decode_vec(telegore.mtproto.PRIME) ?? []
+    reply(telegore.api.account.Password {
+        has_password: true
+        current_algo: .Some(.SHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow { salt1: [1], salt2: [2], g: 3, p: prime })
+        srp_b: .Some(Vec.filled(256, 0x42))
+        srp_id: .Some(id)
+        hint: .Some("the usual")
+        new_algo: .Unknown
+        new_secure_algo: .Unknown
+        secure_random: []
+    })
+}
+
+test "a code signs in, in the data centre of the account" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([.Dismiss { code: 303, reason: "PHONE_MIGRATE_1" }, code_sent("h1"), code_sent("h2"), welcome()])?
+        defer { assert done(move client, move server) == 4 }
+        let first = client.request_code("+999661234")?
+        assert client.identity().dc == 1 && first.hash == "h1" && first.wait_seconds == .Some(60)
+        let second = client.resend_code(first)?
+        assert second.hash == "h2" && second.phone == "+999661234"
+        assert client.sign_in(second, "11111")? is .Done { user } && user == someone()
+    }
+}
+
+test "an account with a password asks for it" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([code_sent("h"), refused(401, "SESSION_PASSWORD_NEEDED"), challenge(1), challenge(2), refused(400, "SRP_ID_INVALID"), challenge(3), welcome()])?
+        defer { assert done(move client, move server) == 7 }
+        let code = client.request_code("+999661234")?
+        assert client.sign_in(code, "22222")? is .PasswordNeeded { hint } && hint == .Some("the usual")
+        assert client.check_password("gore")? == someone()
+    }
+}
+
+test "a wrong password or code is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([code_sent("h"), refused(400, "PHONE_CODE_INVALID"), challenge(1), refused(400, "PASSWORD_HASH_INVALID")])?
+        defer { assert done(move client, move server) == 4 }
+        let code = client.request_code("+999661234")?
+        assert (try client.sign_in(code, "1")).err() is .Some(.Refused { reason, .. }) && reason == "PHONE_CODE_INVALID"
+        assert (try client.check_password("gore")).err() is .Some(.Refused { reason: why, .. }) && why == "PASSWORD_HASH_INVALID"
+    }
+}
+
+test "a number without an account is told apart" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([code_sent("h"), refused(400, "PHONE_NUMBER_UNOCCUPIED"), reply(telegore.api.auth.Authorization.SignUpRequired {}), refused(400, "PHONE_NUMBER_INVALID")])?
+        defer { assert done(move client, move server) == 4 }
+        let code = client.request_code("+999661234")?
+        assert client.sign_in(code, "1")? is .NoAccount
+        assert client.sign_in(code, "1")? is .NoAccount
+        assert (try client.request_code("nonsense")).err() is .Some(.Refused { .. })
+    }
+}
+
+test "what the library cannot do is said" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let paid = reply(telegore.api.auth.SentCode.PaymentRequired { store_product: "", phone_code_hash: "", support_email_address: "", support_email_subject: "", premium_days: 1, currency: "EUR", amount: 1 })
+        let known = reply(telegore.api.auth.SentCode.Success { authorization: .SignUpRequired {} })
+        let (client, server) = connected([paid, known, reply(telegore.api.auth.Authorization.SignUpRequired {})])?
+        defer { assert done(move client, move server) == 3 }
+        assert (try client.request_code("+1")).err() is .Some(.Unsupported { .. })
+        assert (try client.request_code("+1")).err() is .Some(.Unsupported { .. })
+        assert (try client.sign_in_bot("1:a")).err() is .Some(.Unsupported { .. })
+    }
+}
+
+test "a bot signs in, knows itself and signs out" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let users: std.bytes.Bytes = std.bytes.Bytes.new()
+        telegore.tl.write_vector([someone()], mut users)
+        let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), .Answer { body: users.into_vec() }, reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
+        defer { assert done(move client, move server) == 6 }
+        assert client.sign_in_bot("1:a")? == someone() && client.identity().dc == 3
+        assert client.me()? == .Some(someone())
+        client.sign_out()?
+        assert client.me()?.is_none()
+        assert (try client.me()).err() is .Some(.Refused { code, .. }) && code == 500
+    }
+}
+
+test "only some refusals point to another data centre" {
+    assert home_of(303, "NETWORK_MIGRATE_5") == .Some(5) && home_of(303, "USER_MIGRATE_2") == .Some(2)
+    assert home_of(303, "FILE_MIGRATE_5").is_none() && home_of(400, "PHONE_MIGRATE_5").is_none() && home_of(303, "PHONE_MIGRATE_x").is_none()
+}
+
+test "an identity survives as bytes, and a damaged one does not" {
+    let who = Identity { dc: 4, testing: true, key: telegore.mtproto.shared_key(), salt: -9 }
+    let bytes = who.to_bytes()
+    assert Identity.from_bytes(bytes) is .Some(back) && back.dc == 4 && back.testing && back.salt == -9 && back.key.id == who.key.id && back.key.expose() == who.key.expose()
+    for at in [0u64, 4, 6, 100, bytes.len() - 1] {
+        let changed = bytes.clone()
+        changed[at] = changed[at] ^ 1
+        assert Identity.from_bytes(changed).is_none()
+    }
+    assert Identity.from_bytes(bytes[1..]).is_none() && Identity.from_bytes([]).is_none()
+}
