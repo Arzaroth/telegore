@@ -9,6 +9,8 @@ pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random 
 pub struct Options {
     /// Yours, from <https://my.telegram.org>.
     pub api_id: i32
+    /// Goes with `api_id`. Only signing in needs it.
+    pub api_hash: str = ""
     pub testing: bool = false
     /// The data centre to start with. Signing in may move elsewhere.
     pub dc: i32 = 2
@@ -25,14 +27,6 @@ pub struct Options {
     pub address: Option<std.sys.SocketAddr> = .None
     /// Public keys to trust besides Telegram's, for a server of your own.
     pub keys: Vec<telegore.crypto.RsaKey> = []
-}
-
-/// What to keep to come back without a new handshake or sign-in. Whoever has it has the account.
-pub struct Identity {
-    pub dc: i32
-    pub testing: bool
-    pub key: telegore.mtproto.AuthKey
-    pub salt: i64
 }
 
 pub linear struct Client {
@@ -178,6 +172,21 @@ priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { N
         return
     }
     fail .Link { cause: cause.clone() }
+}
+
+/// Goes on with another data centre under a new key.
+fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
+    if c.exchange.unanswered() != 0 { fail .CallsPending }
+    let testing = c.identity.testing
+    let fresh = open(c.options, dc, testing)?
+    errdefer telegore.net.Link.close(move fresh)
+    let agreed = shake_hands(mut fresh, dc, testing, c.options)?
+    let now = std.sys.Clock.wall()
+    let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
+    c.exchange.moved(session)
+    c.identity = Identity { dc, testing, key: agreed.key, salt: agreed.salt }
+    let old = std.mem.replace(mut c.link, move fresh)
+    telegore.net.Link.close(move old)
 }
 
 priv fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {

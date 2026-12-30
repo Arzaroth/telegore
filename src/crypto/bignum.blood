@@ -164,6 +164,20 @@ pub fn Modulus.multiply(m: Modulus, a: U2048, b: U2048) -> U2048 {
     U2048 { limbs: montgomery(m, montgomery(m, a.limbs, m.square), b.limbs) }
 }
 
+/// `a - b mod n`, for `a` and `b` below `n`.
+pub fn Modulus.subtract(m: Modulus, a: U2048, b: U2048) -> U2048 {
+    let (difference, borrow) = subtract(a.limbs, b.limbs)
+    let mask = 0u64.wrapping_sub(borrow)
+    let out: [u64; 32] = [0; 32]
+    let carry: u64 = 0
+    for i in 0..LIMBS {
+        let (sum, next) = std.u64.add_carry(difference[i], m.n.limbs[i] & mask, carry)
+        out[i] = sum
+        carry = next
+    }
+    U2048 { limbs: out }
+}
+
 /// `base^exponent mod n` for `base` below `n`. The time depends on the length of `exponent` in
 /// bytes and not on its value.
 pub fn Modulus.power(m: Modulus, base: U2048, exponent: [u8]) -> U2048 {

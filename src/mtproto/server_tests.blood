@@ -5,7 +5,7 @@ namespace telegore.mtproto
 /// client against something other than itself.
 priv const SERVER_N: str = "bf2cb0cf13512e1c83495dac588582a6c549504a1444ce19a65a2734ca8974f63d6504a901b9495a5a5d554d010f30b215416b1e8575282c2177682c14c042783fca98a21b8ed40a4bb371e3b0e97d517c101d5655a3d18faa702a5385e095f327f98d083ce1f9fe10a4e360f5f0491de27f5a4d3f21d95dcbfbf01054fcb92f053a2efe947f77d0fe1ad49b9cedb74f51bca46575deb019ba1873621d66ec242c3bc043dbbeb38cd5882f7d7a87c10169996f9336a4075cf42f07818a72bcd612796ce3db190e4b6bbfbd9763f21576cb34d2834aa04d1c4b1c312191b2be71599be891eaccc2f3041f841b359d41c3eb0337bd5aa8f59575bee4b5e48edf2f"
 priv const SERVER_D: str = "66731bb98d3f96f77ebfe56c43f0208920f6de0924fd8e799e7577c749b70a301fccb007a63dd67a8e2cb056d8f77c002375f062e5e0580bf64f584b2f3fad1f66083b6dbc58f9771f0466473ffa90c70736579279c895b868fd3d218f8040bb9333a009c71eceeb019e6b9ffd8cac92505c31576e3ac493088ad626da74a90405a319ab136a4d4cd5511c8cf26974d91f05f57acb483e972df0f42186dd309f1b0dbf2173d1c547c774874bbff4f5ef4738bb71ba39d24dc87b7fb75396fd513339571f1884a56e67612457e4b3f9deecc72c6573c15d72bc2df473834ae303d649cceea0c957a8176a5bf3a43697ea16b9c284f50bec076a7f17fc43182e51"
-priv const PRIME: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
+pub const PRIME: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
 
 priv const PQ: [u8; 8] = b"\x14\x68\xb7\x66\xab\xd9\x0e\x2d"
 
@@ -225,6 +225,8 @@ priv fn inside(p: Peer, packet: [u8]) -> Vec<(i64, i32, Vec<u8>)> fails { Packet
 pub enum Step {
     Answer { body: Vec<u8> }
     Refuse { code: i32, reason: str }
+    /// Refuse, then hang up and expect the client on a new connection.
+    Dismiss { code: i32, reason: str }
     /// Say something first, then answer with it as well.
     Tell { update: Vec<u8> }
     Ignore
@@ -286,6 +288,8 @@ pub fn Host.serve(mut h: Host, listener: std.os.Fd) needs { std.sys.Net } fails 
     let got = std.bytes.Bytes.new()
     fill(fd, mut got, 4)?
     got.consume(4)
+    h.server = Server.new()
+    h.shaken = 0
     loop {
         fill(fd, mut got, 4)?
         let size = std.bytes.load_u32_le(got, 0).to_u64()
@@ -325,10 +329,10 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
         h.at += 1
         match step {
             .Answer { body: answer } => put_frame(fd, h.peer.say(result(id, answer)))?
-            .Refuse { code, reason } => {
-                let refusal = words([RPC_ERROR, code.to_u32()])
-                telegore.tl.put_bytes(mut refusal, std.bytes.of_str(reason))
-                put_frame(fd, h.peer.say(result(id, refusal)))?
+            .Refuse { code, reason } => put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
+            .Dismiss { code, reason } => {
+                put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
+                return false
             }
             .Tell { update } => {
                 put_frame(fd, h.peer.say(update))?
@@ -343,6 +347,12 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
         }
     }
     true
+}
+
+priv fn error_words(code: i32, reason: str) -> std.bytes.Bytes {
+    let out = words([RPC_ERROR, code.to_u32()])
+    telegore.tl.put_bytes(mut out, std.bytes.of_str(reason))
+    out
 }
 
 priv fn session_in(key: AuthKey, packet: Vec<u8>) -> i64 {

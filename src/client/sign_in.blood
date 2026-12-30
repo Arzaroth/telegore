@@ -1,0 +1,139 @@
+/// Signing in as a user or a bot: https://core.telegram.org/api/auth
+namespace telegore
+
+const MOVES: u64 = 3
+/// Test servers add 10,000 to the number, so a real one stays below that.
+const LAST_CENTRE: i64 = 9_999
+const TRIES: u64 = 2
+
+/// A code on its way to the user.
+pub struct PendingCode {
+    pub phone: str
+    pub hash: str
+    /// Where the user finds the code.
+    pub sent: telegore.api.auth.SentCodeType
+    /// How [[telegore.Client.resend_code]] would send it, once `wait_seconds` have passed.
+    pub next: Option<telegore.api.auth.CodeType>
+    pub wait_seconds: Option<i32>
+}
+
+pub enum SignedIn {
+    Done { user: telegore.api.User }
+    /// The code was right. Go on with [[telegore.Client.check_password]].
+    PasswordNeeded { hint: Option<str> }
+    /// The code was right, but nobody has an account with this number.
+    NoAccount
+}
+
+/// Asks Telegram to send a code to the owner of `phone`, written as `+33612345678`.
+pub fn Client.request_code(mut c: Client, phone: str) -> PendingCode needs { Network } fails { Error } {
+    let method = telegore.api.auth.SendCode { phone_number: phone.clone(), api_id: c.options.api_id, api_hash: c.options.api_hash.clone(), settings: telegore.api.CodeSettings {} }
+    pending(phone, c.call_at_home(method)?)?
+}
+
+/// Sends the code another way, when it did not arrive.
+pub fn Client.resend_code(mut c: Client, code: PendingCode) -> PendingCode needs { Network } fails { Error } {
+    pending(code.phone, c.call(telegore.api.auth.ResendCode { phone_number: code.phone.clone(), phone_code_hash: code.hash.clone() })?)?
+}
+
+/// A wrong code is refused with `PHONE_CODE_INVALID`, an old one with `PHONE_CODE_EXPIRED`.
+pub fn Client.sign_in(mut c: Client, code: PendingCode, typed: str) -> SignedIn needs { Network } fails { Error } {
+    let method = telegore.api.auth.SignIn { phone_number: code.phone.clone(), phone_code_hash: code.hash.clone(), phone_code: .Some(typed.clone()) }
+    let reply = c.call_at_home(method) catch {
+        Error.Refused { code, reason } => {
+            if reason == "SESSION_PASSWORD_NEEDED" { return .PasswordNeeded { hint: c.call(telegore.api.account.GetPassword {})?.hint } }
+            if reason == "PHONE_NUMBER_UNOCCUPIED" { return .NoAccount }
+            fail .Refused { code, reason }
+        }
+        e => fail e
+    }
+    match reply {
+        .Authorization { user, .. } => .Done { user: user.clone() }
+        .SignUpRequired { .. } => .NoAccount
+    }
+}
+
+/// The last step for an account with a password, which never leaves this machine. A wrong one is
+/// refused with `PASSWORD_HASH_INVALID`.
+pub fn Client.check_password(mut c: Client, password: str) -> telegore.api.User needs { Network } fails { Error } {
+    for _ in 1..TRIES {
+        return c.try_password(password) catch {
+            Error.Refused { code, reason } => {
+                if reason == "SRP_ID_INVALID" { continue }
+                fail .Refused { code, reason }
+            }
+            e => fail e
+        }
+    }
+    c.try_password(password)?
+}
+
+/// Signs in as a bot, with the token that BotFather gave.
+pub fn Client.sign_in_bot(mut c: Client, token: str) -> telegore.api.User needs { Network } fails { Error } {
+    let method = telegore.api.auth.ImportBotAuthorization { flags: 0, api_id: c.options.api_id, api_hash: c.options.api_hash.clone(), bot_auth_token: token.clone() }
+    owner(c.call_at_home(method)?)?
+}
+
+/// Who is signed in, if anyone.
+pub fn Client.me(mut c: Client) -> Option<telegore.api.User> needs { Network } fails { Error } {
+    let users = c.call(telegore.api.users.GetUsers { id: [.Me] }) catch {
+        Error.Refused { code, reason } => {
+            if code == 401 { return .None }
+            fail .Refused { code, reason }
+        }
+        e => fail e
+    }
+    if users.is_empty() { .None } else { .Some(users[0].clone()) }
+}
+
+/// Signs out here and on no other device. The identity is worth nothing after this.
+pub fn Client.sign_out(mut c: Client) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.auth.LogOut {})?
+}
+
+priv fn Client.try_password(mut c: Client, secret: str) -> telegore.api.User needs { Network } fails { Error } {
+    let challenge = c.call(telegore.api.account.GetPassword {})?
+    let password = prove_password(challenge, secret)?
+    owner(c.call(telegore.api.auth.CheckPassword { password })?)?
+}
+
+/// Calls a method and, when the account lives in another data centre, goes there to ask again.
+priv fn Client.call_at_home<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> R from {} needs { Network } fails { Error } {
+    for _ in 1..MOVES {
+        return c.call(method) catch {
+            Error.Refused { code, reason } => {
+                let .Some(dc) = home_of(code, reason) else { fail .Refused { code, reason } }
+                c.move_to(dc)?
+                continue
+            }
+            e => fail e
+        }
+    }
+    c.call(method)?
+}
+
+/// The data centre a refusal such as `PHONE_MIGRATE_4` points to.
+fn home_of(code: i32, reason: str) -> Option<i32> {
+    if code != 303 { return .None }
+    for start in ["PHONE_MIGRATE_", "USER_MIGRATE_", "NETWORK_MIGRATE_"] {
+        if !reason.starts_with(start) { continue }
+        let dc = std.text.parse_i64(reason[start.len()..]) ?? { return .None }
+        return if dc >= 1 && dc <= LAST_CENTRE { .Some(dc.to_i32()) } else { .None }
+    }
+    .None
+}
+
+priv fn pending(phone: str, reply: telegore.api.auth.SentCode) -> PendingCode fails { Error } {
+    match reply {
+        .SentCode { type, phone_code_hash, next_type, timeout } => PendingCode { phone: phone.clone(), hash: phone_code_hash.clone(), sent: type.clone(), next: next_type.clone(), wait_seconds: timeout }
+        .PaymentRequired { .. } => fail .Unsupported { what: "paying for a code" }
+        .Success { .. } => fail .Unsupported { what: "signing in without a code" }
+    }
+}
+
+priv fn owner(reply: telegore.api.auth.Authorization) -> telegore.api.User fails { Error } {
+    match reply {
+        .Authorization { user, .. } => user.clone()
+        .SignUpRequired { .. } => fail .Unsupported { what: "signing up" }
+    }
+}

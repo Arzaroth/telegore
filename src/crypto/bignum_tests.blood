@@ -97,3 +97,10 @@ test "products of two primes come apart" {
     assert factor(1_000_000_007) is .None
     assert factor(3) is .None
 }
+
+test "a difference stays below the modulus" {
+    let m = Modulus.new(U2048.from_u64(1_000_003)) ?? { assert false; return }
+    assert m.subtract(U2048.from_u64(5), U2048.from_u64(3)) == U2048.from_u64(2)
+    assert m.subtract(U2048.from_u64(3), U2048.from_u64(5)) == U2048.from_u64(1_000_001)
+    assert m.subtract(U2048.from_u64(7), U2048.from_u64(7)) == U2048.from_u64(0)
+}

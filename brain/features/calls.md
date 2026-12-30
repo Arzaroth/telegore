@@ -20,6 +20,9 @@ and the names from `Options`.
 - **Wrong clock.** Message ids carry the time. When the server refuses one, the client
   takes the server's time and sends again.
 
+When signing in leads to another data centre while other calls wait for an answer, it
+fails with `CallsPending` and stays. Asking them again there could carry them out twice.
+
 Whatever Telegram says unasked is kept for `Client.next_update`.
 
 ## Sources

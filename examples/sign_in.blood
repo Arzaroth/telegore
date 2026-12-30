@@ -1,0 +1,54 @@
+/// Signs in, says who that is and signs out again. It needs TELEGORE_API_ID and TELEGORE_API_HASH,
+/// and uses the test servers unless TELEGORE_REAL is set. TELEGORE_BOT holds a bot's token.
+/// Otherwise it asks for a phone number and a code, or takes TELEGORE_PHONE and TELEGORE_CODE.
+namespace examples.sign_in
+
+bundle Outside = { telegore.Network, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+
+pub fn main() -> u8 needs { Outside } {
+    let line = run() catch {
+        e => {
+            std.sys.Stdio.eprintln("sign_in: $e")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("$line\n") catch { _ => return 1 }
+    0
+}
+
+priv fn run() -> str needs { Outside } fails { telegore.Error } {
+    let options = telegore.Options {
+        api_id: (std.text.parse_i64(ask("TELEGORE_API_ID", "api_id")) ?? 0).to_i32()
+        api_hash: ask("TELEGORE_API_HASH", "api_hash")
+        testing: std.sys.Env.var_non_empty("TELEGORE_REAL").is_none()
+    }
+    let client = telegore.Client.connect(options, .None)?
+    defer telegore.Client.close(move client)
+    let user: Option<telegore.api.User> = match std.sys.Env.var_non_empty("TELEGORE_BOT") {
+        .Some(token) => .Some(client.sign_in_bot(token)?)
+        .None => with_code(mut client)?
+    }
+    let .Some(who) = user else { return "nobody has an account with this number" }
+    let name = match who {
+        .User { id, first_name, .. } => "${first_name ?? "nameless"} ($id)"
+        .Empty { id } => "nameless ($id)"
+    }
+    let dc = client.identity().dc
+    client.sign_out()?
+    "signed in as $name in data centre $dc, and out again"
+}
+
+priv fn with_code(mut client: telegore.Client) -> Option<telegore.api.User> needs { Outside } fails { telegore.Error } {
+    let code = client.request_code(ask("TELEGORE_PHONE", "phone number"))?
+    match client.sign_in(code, ask("TELEGORE_CODE", "code"))? {
+        .Done { user } => .Some(user)
+        .PasswordNeeded { hint } => .Some(client.check_password(ask("TELEGORE_PASSWORD", "password (${hint ?? "no hint"})"))?)
+        .NoAccount => .None
+    }
+}
+
+priv fn ask(variable: str, what: str) -> str needs { Outside } {
+    if std.sys.Env.var_non_empty(variable) is .Some(set) { return set }
+    let typed = std.sys.Tty.prompt_no_echo("$what: ", 256) catch { _ => return "" }
+    std.text.from_utf8_lossy(typed)
+}

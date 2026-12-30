@@ -1,0 +1,8 @@
+namespace telegore.crypto
+
+test "PBKDF2 matches OpenSSL's" {
+    let many = pbkdf2_sha512(std.bytes.of_str("passwordPASSWORDpassword"), std.bytes.of_str("saltSALTsaltSALTsalt"), 1000)
+    assert std.enc.hex_str(many) == "18c04873a469bb833f389237977ed18a00e7cdd9bae1de823ba9fe7f034336cd68b33444ed9230fc6e7dc8efced04fd5b4fa737460cdcf4183308f43f4eea2b2"
+    let once = pbkdf2_sha512(Vec.filled<u8>(200, 0x70), [0x73u8], 1)
+    assert std.enc.hex_str(once) == "d12f6894e0c76a91cd8988b06c0ef660677d521f8c41e407b5bb3d7b3f53b395b448161c0e2b78cac0babbe00b1c57156c3a36c316872250a86add3f181f81ab"
+}
