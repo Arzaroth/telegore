@@ -1,0 +1,31 @@
+# Calls
+
+`Client.call` sends a method and waits for its reply. `Client.start` sends without
+waiting and returns a ticket for `Client.wait`, so several calls can travel
+together. The type of the reply follows from the method.
+
+The first call of a connection carries an introduction: the API layer, the `api_id`
+and the names from `Options`.
+
+## When something goes wrong
+
+- **Broken connection.** The client connects again, waiting longer each time, and
+  sends the unanswered calls [under the ids they had](../decisions/DEC-20261230-e2b85a-repeat-under-one-id.md).
+  After `Options.reconnects` tries it gives up.
+- **Flood wait.** A refusal such as `FLOOD_WAIT_5` is waited out when it asks for at most
+  `Options.patience_seconds`. A longer one is returned as an error, since the program
+  knows better than the library what to do with an hour.
+- **No answer.** `TimedOut` after `Options.timeout_seconds`. The call may still have
+  been carried out.
+- **Wrong clock.** Message ids carry the time. When the server refuses one, the client
+  takes the server's time and sends again.
+
+Whatever Telegram says unasked is kept for `Client.next_update`.
+
+## Sources
+
+- [src/client/client.blood](../../src/client/client.blood)
+- [src/client/error.blood](../../src/client/error.blood)
+- [src/client/centre.blood](../../src/client/centre.blood)
+- [src/mtproto/exchange.blood](../../src/mtproto/exchange.blood)
+- [src/mtproto/session.blood](../../src/mtproto/session.blood)

@@ -1,0 +1,39 @@
+# Trust
+
+The library has [no dependencies](../decisions/DEC-20261230-5d03b1-own-library.md)
+besides Blood's standard library, which provides the hashes, random bytes and
+sockets. What it adds is small enough to read.
+
+## Secrets
+
+AES and the 2048-bit arithmetic [take the same time whatever the secret](../decisions/DEC-20261230-c94f17-constant-time.md).
+AES works on bit planes instead of tables, and a power reads its whole table at
+every step. The compiler could still undo this in theory. Nobody has measured
+the timing yet.
+
+## The server
+
+- Its public key is one of [those Telegram publishes](../../src/crypto/rsa.blood),
+  or one the program adds for a server of its own.
+- The prime of a key exchange has to be the one Telegram has always sent, which the
+  tests prove safe, or pass a test of its own. Weak generators and shares are
+  refused.
+- The message key of each packet is checked before anything in it is read. Packets of another
+  session, repeated ones and those of the wrong direction are refused.
+- Sizes are checked before memory is taken. A packed reply may not grow over 64 MiB
+  and values may not nest deeper than 100.
+
+## Tests
+
+Cryptography is compared with FIPS 197, OpenSSL and Python. The pretend server in
+the tests does the server's half of the key exchange with its own key. The bytes
+the API is tested with come from the schema, not from the code under test.
+
+## Sources
+
+- [src/crypto/aes.blood](../../src/crypto/aes.blood)
+- [src/crypto/bignum.blood](../../src/crypto/bignum.blood)
+- [src/mtproto/handshake.blood](../../src/mtproto/handshake.blood)
+- [src/mtproto/message.blood](../../src/mtproto/message.blood)
+- [src/mtproto/session.blood](../../src/mtproto/session.blood)
+- [src/mtproto/server_tests.blood](../../src/mtproto/server_tests.blood)

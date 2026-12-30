@@ -1,0 +1,21 @@
+# DEC-20261230-b83e60 Toolchain and checks
+
+**Kind** Rule
+
+**Status** active
+
+**Who** The maintainer set the 98% line coverage floor, the shared baseline and the licence for every project. The agent chose the tool versions and the split of the floor.
+
+**When** 2026-12-30
+
+**What** Pin Blood and Clang in mise. `blood check` has to pass, while `blood lint` only advises. Hold line coverage at 98% for the generated API and for the rest, each alone. The shared scripts use the Python of the machine, because the scanner job installs its tools without the project ones and fails on a pinned Python. Tell OCR to read `.blood` files, which it skips otherwise, but not the generated ones.
+
+**Why** The same versions locally and in CI make a failure reproducible. Taken together, the generated lines hid that the client had no tests at all.
+
+**Where** `.mise.toml`, `.gitignore`, `LICENSE`, `LICENSE-MIT`, `LICENSE-WTFPL`, `icon.svg`, `.agents/skills/*`, `.claude/skills/brain/SKILL.md`, `.github/workflows/*`, `mise-tasks/*`, `.repo/*`, `.opencodereview/rule.json`
+
+**Tests** `.repo/lint` checks both packages, `.repo/test` runs their tests and `.repo/coverage` holds the floors. `.repo/scenario.py` builds the compared workload.
+
+**Evidence** Coverage was 98.56% in total while 88% of the hand-written lines were reached.
+
+**Revisit** When a tool version or a check gets in the way.

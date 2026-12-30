@@ -1,0 +1,6 @@
+{
+  "brain/architecture/shape.md": ["package.blood", "src/net/link.blood", "src/mtproto/exchange.blood"],
+  "brain/architecture/trust.md": ["src/crypto/*.blood", "src/mtproto/handshake.blood", "src/mtproto/message.blood", "src/mtproto/session.blood"],
+  "brain/features/calls.md": ["src/client/*.blood", "src/mtproto/exchange.blood"],
+  "brain/features/api.md": ["tools/tlgen/emit.blood", "tools/tlgen/names.blood", "tools/tlgen/samples.blood", "schema/telegram_api.tl"]
+}

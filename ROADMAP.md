@@ -1,0 +1,63 @@
+# Roadmap
+
+The agreed backlog in delivery order, with the decisions taken on each item. Words
+follow the [glossary](brain/glossary.md), and the reasons are in the
+[decision register](brain/decisions/README.md).
+
+Every method can be called from the first release. What follows makes the common
+things pleasant, with [grammers](https://codeberg.org/Lonami/grammers) as the
+yardstick for complete.
+
+## 0 - Protocol
+
+- [x] AES-256-IGE and CTR, 2048-bit arithmetic, RSA padding.
+      _Decided: [the same time whatever the secret](brain/decisions/DEC-20261230-c94f17-constant-time.md)._
+- [x] Key exchange with the server, refusing weak numbers.
+- [x] Sessions: acknowledgements, salts, clock corrections, containers, packed replies.
+      _Decided: [the protocol does no I/O](brain/decisions/DEC-20261230-a6c20e-protocol-without-io.md)._
+- [x] Every type and method of layer 238.
+      _Decided: [generated and committed](brain/decisions/DEC-20261230-7f1d42-generated-api.md)._
+- [x] A client that calls, waits, reconnects and waits out short flood waits.
+- [ ] Measure that AES and powers take the same time for different keys.
+
+## 1 - Sign-in
+
+- [ ] With a phone number and code, on the test servers first.
+- [ ] With a password (SRP), checking the numbers the server sends.
+- [ ] As a bot, with a token.
+- [ ] Moving to the data centre of the account.
+- [ ] An identity as bytes, to store where the program likes.
+- [ ] Signing out, which also forgets the key.
+
+## 2 - Files
+
+- [ ] Upload in parts, several at once, from anything that can be read.
+- [ ] Download whole or only a range, from the data centre that has the file.
+- [ ] Files served by Telegram's CDN.
+- [ ] Refresh a file reference that has expired.
+
+## 3 - Messages
+
+- [ ] Find people, groups and channels by name and remember how to address them.
+- [ ] Send, edit, delete, forward, reply and pin.
+- [ ] Bold, links and the rest, from Markdown and HTML.
+- [ ] Photos, documents and albums.
+- [ ] Go through a chat's history, its members and search results.
+- [ ] Buttons and inline queries for bots.
+
+## 4 - Updates
+
+- [ ] A stream of updates in order, with gaps filled in after a break.
+- [ ] Remember the place in the stream across restarts.
+
+## Later
+
+- [ ] Temporary keys, so that a stolen session is less useful (PFS).
+- [ ] Transports that pass a firewall: obfuscated, WebSocket and MTProxy.
+- [ ] Secret chats.
+- [ ] The processor's AES instructions, when Blood offers them.
+
+## Not planned
+
+- Voice and video calls. They need another protocol and media codecs.
+- Using several accounts to get around Telegram's limits.

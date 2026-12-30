@@ -1,0 +1,70 @@
+<img src="icon.svg" alt="" width="112">
+
+# telegore
+
+A Telegram client library in [Blood](https://github.com/anomalyco/blood), with no
+dependencies. It speaks MTProto itself, as a user or a bot, and has every type and
+method of Telegram's API.
+
+**Status** Early. It connects, agrees on a key and calls any method, but has no
+convenient way to sign in yet, and most methods need an account. Files, messages and
+updates come next. See the [roadmap](ROADMAP.md).
+
+Nobody has audited it, and the hashes and random bytes come from Blood's standard
+library, which nobody has audited either. Try it with an account you can lose.
+
+## Use
+
+```blood
+namespace hello
+
+pub fn main() needs { telegore.Network, std.sys.Stdio } fails { telegore.Error, std.sys.IoError } {
+    let client = telegore.Client.connect(telegore.Options { api_id: 1, testing: true }, .None)?
+    defer telegore.Client.close(move client)
+    let config = client.call(telegore.api.help.GetConfig {})?
+    std.sys.Stdio.write_out("data centre ${config.this_dc}\n")?
+}
+```
+
+This asks one of Telegram's test servers and works without an account. For the real
+ones, get an `api_id` of your own from <https://my.telegram.org>.
+
+- A method is a struct, and its reply has the right type. `messages.sendMessage` is
+  `telegore.api.messages.SendMessage`. [How names are made](brain/features/api.md).
+- `client.start` sends without waiting, so many calls can travel together.
+- A broken connection comes back by itself, and no call runs twice because of it.
+- Short flood waits are waited out. Longer ones are an error with the time in it.
+- `client.identity()` is what to keep to come back later. Store it like a password:
+  whoever has it has the account.
+
+## Why trust it
+
+- AES and the big-number arithmetic take the same time whatever the key is.
+- The cryptography is tested against FIPS 197, OpenSSL and Python.
+- Every type and method is tested with bytes worked out from Telegram's schema.
+- At least 98% of the lines are reached by tests, for the generated code and for the
+  rest separately.
+
+What the library checks and what it leaves to you is in
+[Trust](brain/architecture/trust.md).
+
+## Work on it
+
+[mise](https://mise.jdx.dev) installs Blood and Clang.
+
+```sh
+mise install
+mise x -- .repo/test
+mise x -- blood run telegore.examples.config
+```
+
+Coverage needs kcov from your system and is skipped without it. [AGENTS.md](AGENTS.md)
+has the rules and [the brain](brain/BRAIN.md) explains the design.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [WTFPL](LICENSE-WTFPL), whichever you prefer. The
+[schema](schema/README.md) comes from TDLib under the
+[Boost licence](schema/LICENSE-BOOST).
+
+telegore is not made or endorsed by Telegram.

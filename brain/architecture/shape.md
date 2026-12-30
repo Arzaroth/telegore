@@ -1,0 +1,31 @@
+# Shape
+
+Each part knows only the ones below it.
+
+| Part | Does | Touches the outside |
+| --- | --- | --- |
+| `src/client/` | connects, calls, waits, reconnects | yes |
+| `src/api/` | the types and methods of Telegram, generated | no |
+| `src/net/` | frames packets on a TCP connection | yes |
+| `src/mtproto/` | agrees on a key, seals packets, tracks unanswered calls | only asks for random bytes |
+| `src/tl/` | writes and reads values as bytes | no |
+| `src/crypto/` | AES-256, 2048-bit numbers, RSA padding, factoring | only asks for random bytes |
+
+The protocol [never sends and never waits](../decisions/DEC-20261230-a6c20e-protocol-without-io.md).
+`Exchange` takes what arrived and the time, and gives back packets to send and the
+moment it next has something to do. That lets a test play hours of protocol in no
+time, and lets another program bring its own network.
+
+A program asks for `telegore.Network`, which is the network, polling, the clock and
+random bytes. The library never touches files, so what to do with an
+[identity](../glossary.md) is up to the program.
+
+`tools/tlgen` is a package of its own. It has to run while `src/api/` does not
+compile.
+
+## Sources
+
+- [src/client/client.blood](../../src/client/client.blood), the only code that waits
+- [src/mtproto/exchange.blood](../../src/mtproto/exchange.blood), the protocol seen from the client
+- [src/net/link.blood](../../src/net/link.blood), packets on a socket
+- [package.blood](../../package.blood), what the library may touch
