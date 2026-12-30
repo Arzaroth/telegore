@@ -21,6 +21,7 @@ const ALL_STATE_INFO: u32 = 0x8cc0d131
 
 const TOO_EARLY: i32 = 16
 const TOO_LATE: i32 = 17
+const TOO_OLD: i32 = 20
 
 const REMEMBERED: u64 = 512
 const CONTAINED_MAX: u32 = 1020
@@ -61,6 +62,7 @@ pub struct Session {
 
 pub struct Sent {
     pub message: i64
+    pub sequence: i32
     pub packet: std.bytes.Bytes
 }
 
@@ -82,7 +84,7 @@ pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent
     let message = s.next_id(now)
     let sequence = s.next_sequence(true)
     let notices = s.take_notices()
-    if notices.is_empty() { return Sent { message, packet: s.pack(message, sequence, body)? } }
+    if notices.is_empty() { return Sent { message, sequence, packet: s.pack(message, sequence, body)? } }
     let all = std.bytes.Bytes.new()
     all.push_u32_le(CONTAINER)
     all.push_u32_le(notices.len().to_u32() + 1)
@@ -91,8 +93,16 @@ pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent
     let (container, packet) = s.pack_container(now, all)?
     if s.wrapped.len() == REMEMBERED { s.wrapped.pop_first() }
     s.wrapped.insert(container, message)
-    Sent { message, packet }
+    Sent { message, sequence, packet }
 }
+
+/// The same message once more, for when the connection broke. The server runs it only once.
+pub fn Session.repeat(s: Session, message: i64, sequence: i32, body: [u8]) -> std.bytes.Bytes needs { std.sys.Random } fails { std.os.Errno } {
+    s.pack(message, sequence, body)?
+}
+
+/// How many messages wait to be acknowledged.
+pub fn Session.owed(s: Session) -> u64 { s.unacknowledged.len() + s.missing.len() }
 
 /// A packet with only acknowledgements and the like, when any are due.
 pub fn Session.acknowledge(mut s: Session, now: std.time.Timestamp) -> Option<std.bytes.Bytes> needs { std.sys.Random } fails { std.os.Errno } {
@@ -158,8 +168,11 @@ priv fn Session.read_message(mut s: Session, now: std.time.Timestamp, id: i64, s
             let code = r.i32()?
             let message = s.unwrapped(bad)
             if code == TOO_EARLY || code == TOO_LATE {
-                s.skew_seconds = (id >> 32) - now.ns / NS_PER_SECOND
-                s.last_id = 0
+                let skew = (id >> 32) - now.ns / NS_PER_SECOND
+                if skew != s.skew_seconds { s.last_id = 0 }
+                s.skew_seconds = skew
+                events.push(.Resend { message })
+            } else if code == TOO_OLD {
                 events.push(.Resend { message })
             } else {
                 events.push(.Rejected { message, code })
