@@ -16,20 +16,31 @@ pub enum LinkError {
 /// A TCP connection carrying MTProto packets in the intermediate framing.
 pub linear struct Link {
     priv fd: std.os.Fd
+    priv poller: std.sys.Poller
     priv received: std.bytes.Bytes
 }
 
-pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net } fails { LinkError } {
+pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
     let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: CONNECT_SECONDS, nsec: 0 })) catch { cause => fail .Io { cause } }
-    errdefer std.sys.Net.close_quiet(move fd)
-    let hello = std.bytes.Bytes.new()
-    hello.push_u32_le(INTERMEDIATE)
-    std.sys.Net.send(fd, hello) catch { cause => fail .Io { cause } }
-    Link { fd, received: std.bytes.Bytes.new() }
+    Link.over(move fd)?
 }
 
-pub fn Link.close(move l: Link) needs { std.sys.Net } {
-    let Link { fd, received: _ } = l
+/// A link over a socket that is already connected.
+pub fn Link.over(move fd: std.os.Fd) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
+    let mine = move fd
+    errdefer std.sys.Net.close_quiet(move mine)
+    let poller = std.sys.Poll.open() catch { cause => fail .Io { cause } }
+    errdefer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, mine.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { cause => fail .Io { cause } }
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(INTERMEDIATE)
+    std.sys.Net.send(mine, hello) catch { cause => fail .Io { cause } }
+    Link { fd: move mine, poller: move poller, received: std.bytes.Bytes.new() }
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll } {
+    let Link { fd, poller, received: _ } = move l
+    let _ = try std.sys.Poll.close(mut poller)
     std.sys.Net.close_quiet(move fd)
 }
 
@@ -40,22 +51,29 @@ pub fn Link.send(l: Link, packet: [u8]) needs { std.sys.Net } fails { LinkError 
     std.sys.Net.send(l.fd, framed) catch { cause => fail .Io { cause } }
 }
 
-/// Waits for the next packet.
-pub fn Link.receive(mut l: Link) -> std.bytes.Bytes needs { std.sys.Net } fails { LinkError } {
-    l.fill(4)?
+/// The next packet, or nothing if none is whole when the monotonic clock reads `deadline`.
+/// What did arrive is kept for the next call.
+pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    loop {
+        if l.packet()? is .Some(packet) { return .Some(packet) }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .None }
+        let ready: Vec<std.sys.PollEvent> = []
+        let count = std.sys.Poll.wait(mut l.poller, mut ready, .Some(deadline - now)) catch { cause => fail .Io { cause } }
+        if count == 0 { continue }
+        let got = std.sys.Net.recv(l.fd, mut l.received) catch { cause => fail .Io { cause } }
+        if got == 0 { fail .Closed }
+    }
+}
+
+priv fn Link.packet(mut l: Link) -> Option<std.bytes.Bytes> fails { LinkError } {
+    if l.received.len() < 4 { return .None }
     let length = std.bytes.load_u32_le(l.received, 0).to_u64()
     if length < 4 || length > PACKET_MAX { fail .Malformed }
-    l.fill(4 + length)?
+    if l.received.len() < 4 + length { return .None }
     let packet = std.bytes.Bytes.with_capacity(length)
     packet.push_bytes(l.received.view_of()[4..4 + length])
     l.received.consume(4 + length)
     if length == 4 { fail .Transport { code: 0 - std.bytes.load_u32_le(packet, 0).to_i32() } }
-    packet
-}
-
-priv fn Link.fill(mut l: Link, size: u64) needs { std.sys.Net } fails { LinkError } {
-    while l.received.len() < size {
-        let got = std.sys.Net.recv(l.fd, mut l.received) catch { cause => fail .Io { cause } }
-        if got == 0 { fail .Closed }
-    }
+    .Some(packet)
 }

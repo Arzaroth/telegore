@@ -1,0 +1,74 @@
+namespace telegore.net
+
+bundle Wire = { std.sys.Net, std.sys.Poll, std.sys.Clock }
+
+priv fn far() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 1_000_000_000 }
+
+priv fn soon() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 1_000_000 }
+
+/// A link to a socket this test holds.
+priv fn begin() -> (Link, std.os.Fd) needs { Wire } fails { std.sys.IoError, LinkError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let link = Link.open(std.sys.SocketAddr.localhost(port))?
+    errdefer Link.close(move link)
+    let far_end = std.sys.Net.accept(listener)?
+    (move link, move far_end)
+}
+
+test "packets are framed on the way out" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        link.send([1u8, 2, 3, 4])?
+        let got = std.bytes.Bytes.new()
+        while got.len() < 12 { std.sys.Net.recv(server, mut got)? }
+        assert got.view_of() == [0xeeu8, 0xee, 0xee, 0xee, 4, 0, 0, 0, 1, 2, 3, 4]
+    }
+}
+
+test "packets are put together from pieces" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        std.sys.Net.send(server, [8u8, 0, 0, 0, 1, 2, 3])?
+        assert link.receive(soon())?.is_none()
+        std.sys.Net.send(server, [4u8, 5, 6, 7, 8, 8, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9])?
+        assert link.receive(far())? is .Some(a) && a.view_of() == [1u8, 2, 3, 4, 5, 6, 7, 8]
+        assert link.receive(far())? is .Some(b) && b.view_of() == [9u8, 9, 9, 9, 9, 9, 9, 9]
+    }
+}
+
+priv fn failure(bytes: [u8]) -> Option<LinkError> needs { Wire } fails { std.sys.IoError, LinkError } {
+    let (link, server) = begin()?
+    defer Link.close(move link)
+    hang_up_after(move server, bytes)?
+    (try link.receive(far())).err()
+}
+
+/// Reads the greeting first, for closing with unread data resets the connection.
+priv fn hang_up_after(move server: std.os.Fd, bytes: [u8]) needs { Wire } fails { std.sys.IoError } {
+    let mine = move server
+    defer std.sys.Net.close_quiet(move mine)
+    let greeting = std.bytes.Bytes.new()
+    while greeting.len() < 4 { std.sys.Net.recv(mine, mut greeting)? }
+    std.sys.Net.send(mine, bytes)?
+}
+
+test "a server that gives up says why" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        assert failure([4u8, 0, 0, 0, 0x6c, 0xfe, 0xff, 0xff])? is .Some(.Transport { code }) && code == 404
+        assert failure([1u8, 0])? is .Some(.Closed)
+        assert failure([255u8, 255, 255, 255])? is .Some(.Malformed)
+    }
+}
+
+test "a port nobody listens on is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let refused = try { Link.close(Link.open(std.sys.SocketAddr.localhost(1))?) }
+        assert refused.is_err()
+    }
+}
