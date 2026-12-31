@@ -121,7 +121,7 @@ priv fn doubled(x: [u64; 32], n: [u64; 32]) -> [u64; 32] {
 @inline
 priv fn reduce_once(x: [u64; 32], carry: u64, n: [u64; 32]) -> [u64; 32] {
     let (less, borrow) = subtract(x, n)
-    let keep = 0u64.wrapping_sub(borrow & (carry ^ 1))
+    let keep = std.crypto.ct_mask_u64(borrow & (carry ^ 1))
     let out: [u64; 32] = [0; 32]
     for i in 0..LIMBS { out[i] = (x[i] & keep) | (less[i] & ~keep) }
     out
@@ -167,7 +167,7 @@ pub fn Modulus.multiply(m: Modulus, a: U2048, b: U2048) -> U2048 {
 /// `a - b mod n`, for `a` and `b` below `n`.
 pub fn Modulus.subtract(m: Modulus, a: U2048, b: U2048) -> U2048 {
     let (difference, borrow) = subtract(a.limbs, b.limbs)
-    let mask = 0u64.wrapping_sub(borrow)
+    let mask = std.crypto.ct_mask_u64(borrow)
     let out: [u64; 32] = [0; 32]
     let carry: u64 = 0
     for i in 0..LIMBS {
