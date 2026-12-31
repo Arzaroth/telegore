@@ -1,0 +1,75 @@
+namespace telegore
+
+const PART: u64 = 512 * 1024
+const SMALL_MAX: u64 = 10 * 1024 * 1024
+
+/// A file on its way to Telegram. Push its bytes in pieces of any size, then finish.
+pub struct Upload {
+    priv id: i64
+    priv name: str
+    priv size: Option<u64>
+    priv taken: u64 = 0
+    priv buffer: std.bytes.Bytes
+    priv parts: i32 = 0
+    priv waiting: std.VecDeque<u64>
+}
+
+/// Begins an upload. Without a `size`, Telegram cannot make a photo out of it.
+pub fn Upload.new(name: str, size: Option<u64>) -> Upload needs { std.sys.Random } fails { Error } {
+    let id = std.sys.Random.bytes(8) catch { _ => fail .NoRandomness }
+    Upload { id: std.bytes.load_u64_le(id, 0).to_i64(), name: name.clone(), size, buffer: std.bytes.Bytes.new(), waiting: std.VecDeque.new() }
+}
+
+/// Takes the next bytes and sends every part that is full. Waits when enough parts are on their way.
+pub fn Upload.push(mut u: Upload, mut c: Client, bytes: [u8]) needs { Network } fails { Error } {
+    let rest = bytes
+    while !rest.is_empty() {
+        if u.buffer.len() == PART { u.send_part(mut c, false)? }
+        let room = std.num.min(PART - u.buffer.len(), rest.len())
+        u.buffer.push_bytes(rest[..room])
+        u.taken += room
+        rest = rest[room..]
+    }
+}
+
+/// Sends what is left and waits until Telegram has everything. The result goes into a message.
+pub fn Upload.finish(move u: Upload, mut c: Client) -> telegore.api.InputFile needs { Network } fails { Error } {
+    if u.size is .Some(size) && size != u.taken { fail .WrongSize { expected: size, got: u.taken } }
+    if u.taken == 0 { fail .WrongSize { expected: 1, got: 0 } }
+    u.send_part(mut c, true)?
+    while !u.waiting.is_empty() { u.confirm(mut c)? }
+    if u.is_big() { return .Big { id: u.id, parts: u.parts, name: u.name.clone() } }
+    .InputFile { id: u.id, parts: u.parts, name: u.name.clone(), md5_checksum: "" }
+}
+
+/// Uploads bytes that are all in memory.
+pub fn Client.upload(mut c: Client, name: str, bytes: [u8]) -> telegore.api.InputFile needs { Network } fails { Error } {
+    let u = Upload.new(name, .Some(bytes.len()))?
+    u.push(mut c, bytes)?
+    Upload.finish(move u, mut c)?
+}
+
+priv fn Upload.is_big(u: Upload) -> bool { if u.size is .Some(size) { size > SMALL_MAX } else { true } }
+
+priv fn Upload.send_part(mut u: Upload, mut c: Client, last: bool) needs { Network } fails { Error } {
+    while u.waiting.len() >= c.options.parts_at_once { u.confirm(mut c)? }
+    let bytes = std.mem.replace(mut u.buffer, std.bytes.Bytes.new()).into_vec()
+    let dc = c.identity.dc
+    let number = if u.is_big() {
+        let total = if u.size is .Some(size) { parts_of(size) } else if last { u.parts + 1 } else { -1 }
+        c.start_in(dc, telegore.api.upload.SaveBigFilePart { file_id: u.id, file_part: u.parts, file_total_parts: total, bytes })?
+    } else {
+        c.start_in(dc, telegore.api.upload.SaveFilePart { file_id: u.id, file_part: u.parts, bytes })?
+    }
+    u.parts += 1
+    u.waiting.push_back(number)
+}
+
+priv fn Upload.confirm(mut u: Upload, mut c: Client) needs { Network } fails { Error } {
+    let .Some(number) = u.waiting.pop_front() else { return }
+    let wire = telegore.tl.Reader.new(c.reply(number)?)
+    let kept: bool = telegore.tl.read_last(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
+    if !kept { fail .PartLost }
+}
+
+priv fn parts_of(size: u64) -> i32 { ((size + PART - 1) / PART).to_i32() }
