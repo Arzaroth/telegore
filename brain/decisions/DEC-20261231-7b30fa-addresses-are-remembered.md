@@ -12,7 +12,7 @@
 
 **Why** Telegram refuses requests without the number and gives it only in passing. The library opens no file, so storing is up to the program, like the identity.
 
-**Where** `src/client/peers.blood`, `src/client/client.blood`, `src/client/file.blood`
+**Where** `src/client/peers.blood`, `src/client/client.blood`, `src/client/file.blood`, `src/client/sign_in.blood`, `src/client/sign_in_tests.blood`, `src/client/files_tests.blood`
 
 **Tests** `src/client/peers_tests.blood` finds, remembers, keeps and recalls.
 

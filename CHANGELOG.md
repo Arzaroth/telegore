@@ -10,4 +10,9 @@
 - Turn an identity into bytes and back, to stay signed in.
 - Upload files of any size in parts, and download them whole or a range at a time, from
   whichever data centre or CDN has them.
+- Find people and chats by name, and remember how to address them.
+- Send, edit, forward, pin and delete messages, with Markdown or HTML, media and albums.
+- Read histories, search results, the list of chats and members page by page.
+- Join, leave and moderate groups and channels.
+- Buttons, inline results and commands for bots.
 - Receive what Telegram says unasked with `Client.next_update`.
