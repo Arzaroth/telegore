@@ -20,6 +20,8 @@ the timing yet.
   refused.
 - The numbers for a password check are held to the same rules, before the password is
   used.
+- The CDN gets keys of its own, and what it serves is checked against
+  [hashes from elsewhere](../decisions/DEC-20261231-5f2a90-cdn-is-not-trusted.md).
 - The message key of each packet is checked before anything in it is read. Packets of another
   session, repeated ones and those of the wrong direction are refused.
 - Sizes are checked before memory is taken. A packed reply may not grow over 64 MiB
