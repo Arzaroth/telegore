@@ -26,6 +26,12 @@ priv fn has_token(value: str, token: str) -> bool {
     false
 }
 
+priv fn header_letter(b: u8) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true }
+    for ch in std.bytes.of_str("!#$%&'*+-.^_`|~") { if b == ch { return true } }
+    false
+}
+
 fn check_upgrade(response: [u8], expected: str) fails { LinkError } {
     for byte in response {
         if byte == 127 || (byte < 32 && byte != 9 && byte != 10 && byte != 13) { fail .Malformed }
@@ -45,7 +51,7 @@ fn check_upgrade(response: [u8], expected: str) fails { LinkError } {
         if colon == 0 { fail .Malformed }
         for j in 0..colon {
             let b = line.byte(j)
-            if b <= 32 || b >= 127 { fail .Malformed }
+            if !header_letter(b) { fail .Malformed }
         }
         let name = std.text.ascii_lower_str(line[..colon].clone())
         let value = line[colon + 1..].clone().trim()
