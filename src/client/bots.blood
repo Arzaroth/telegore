@@ -43,7 +43,8 @@ pub fn Client.article(c: Client, id: str, title: str, about: str, what: Outgoing
 
 /// A result of an inline query that sends a file Telegram has. Nothing if `file` is neither a
 /// photo nor a document. `type` is one of Telegram's, such as `photo`, `file` or `gif`.
-pub fn Client.inline_file(c: Client, id: str, type: str, title: str, file: RemoteFile, caption: Outgoing) -> Option<telegore.api.InputBotInlineResult> {
+pub fn Client.inline_file(c: Client, id: str, type: str, title: str, file: RemoteFile, given: Outgoing) -> Option<telegore.api.InputBotInlineResult> {
+    let caption = given.trimmed()
     let send_message = telegore.api.InputBotInlineMessage.MediaAuto { message: caption.text.clone(), entities: c.addressed(caption.entities), reply_markup: caption.buttons.clone() }
     match stored_media(file) {
         .Some(.Photo { id: photo, .. }) => .Some(.Photo { id: id.clone(), type: type.clone(), photo: photo.clone(), send_message })
@@ -52,7 +53,8 @@ pub fn Client.inline_file(c: Client, id: str, type: str, title: str, file: Remot
     }
 }
 
-priv fn Client.inline_text(c: Client, what: Outgoing) -> telegore.api.InputBotInlineMessage {
+priv fn Client.inline_text(c: Client, given: Outgoing) -> telegore.api.InputBotInlineMessage {
+    let what = given.trimmed()
     let entities = c.addressed(what.entities)
     .Text { no_webpage: what.no_preview, message: what.text.clone(), entities, reply_markup: what.buttons.clone() }
 }
@@ -81,7 +83,8 @@ pub fn Client.send_inline(mut c: Client, chat: telegore.api.InputPeer, query_id:
 }
 
 /// Changes a message that was sent through an inline query. It lives in a data centre of its own.
-pub fn Client.edit_inline(mut c: Client, id: telegore.api.InputBotInlineMessageID, what: Outgoing) needs { Network } fails { Error } {
+pub fn Client.edit_inline(mut c: Client, id: telegore.api.InputBotInlineMessageID, given: Outgoing) needs { Network } fails { Error } {
+    let what = given.trimmed()
     let dc = match id {
         .InputBotInlineMessageID { dc_id, .. } => dc_id
         .InputBotInlineMessageID64 { dc_id, .. } => dc_id

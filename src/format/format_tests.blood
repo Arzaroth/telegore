@@ -146,3 +146,11 @@ test "long markup without an end is read quickly" {
     }
     assert from_markdown(brackets)? == plain(brackets) && from_html(marks)? == plain(marks)
 }
+
+test "white space at the end goes, and what reached into it ends earlier" {
+    let block = from_markdown("```blood\nlet x = 1\n```")?.trimmed()
+    assert block == Text { text: "let x = 1", entities: [.Pre { offset: 0, length: 9, language: "blood" }] }
+    let mixed = Text { text: "\u{1F600} a \n\t", entities: [.Bold { offset: 0, length: 7 }, .Italic { offset: 4, length: 2 }, .Code { offset: 3, length: 1 }, .Url { offset: 4, length: 3 }] }
+    assert mixed.trimmed() == Text { text: "\u{1F600} a", entities: [.Bold { offset: 0, length: 4 }, .Code { offset: 3, length: 1 }, .Url { offset: 4, length: 3 }] }
+    assert plain(" \n").trimmed() == plain("") && plain("  a").trimmed() == plain("  a")
+}

@@ -15,6 +15,24 @@ pub struct Malformed { pub at: u64 }
 /// Text without anything special.
 pub fn plain(text: str) -> Text { Text { text: text.clone() } }
 
+/// Without the white space at the end. Telegram takes that off and then drops, whole, whatever
+/// reached into it, such as the code block that a message ends with.
+pub fn Text.trimmed(t: Text) -> Text {
+    let size = t.text.len()
+    while size > 0 && " \n\r\t".contains(t.text[size - 1..size]) { size -= 1 }
+    let text = t.text[..size].clone()
+    let end = units_in(text)
+    let entities: Vec<telegore.api.MessageEntity> = []
+    for e in t.entities {
+        if style_of(e) is .Some((style, offset, length)) && offset + length > end {
+            if offset < end { entities.push(entity(style, offset, end - offset)) }
+        } else {
+            entities.push(e.clone())
+        }
+    }
+    Text { text, entities }
+}
+
 /// What Markdown and HTML can both say about a part of a text.
 @derive(Eq, Show)
 enum Style {
