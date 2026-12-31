@@ -1,0 +1,100 @@
+namespace telegore.format
+
+priv fn kinds(t: Text) -> str {
+    let out = ""
+    for e in t.entities {
+        if style_of(e) is .Some((style, offset, length)) { out.push("$style $offset+$length\n") }
+    }
+    out
+}
+
+test "Markdown says what is bold, and Telegram counts in UTF-16" {
+    let t = from_markdown("*b* 🩸 _i_ __u__ ~s~ ||p|| `c*` **B**")?
+    assert t.text == "b 🩸 i u s p c* B"
+    assert t.entities == [.Bold { offset: 0, length: 1 }, .Italic { offset: 5, length: 1 }, .Underline { offset: 7, length: 1 }, .Strike { offset: 9, length: 1 }, .Spoiler { offset: 11, length: 1 }, .Code { offset: 13, length: 2 }, .Bold { offset: 16, length: 1 }]
+}
+
+test "Markdown has links, people, emoji, blocks and quotes" {
+    let t = from_markdown("[a *b*](http://x/\\)y) [me](tg://user?id=7) ![👍](tg://emoji?id=8)\n```c\nx_y\n```\n>one\n>two\nend [no](link] [")?
+    assert t.text == "a b me 👍\nx_y\n\none\ntwo\nend [no](link] ["
+    assert kinds(t) == "Style.Link { url: http://x/)y } 0+3\nStyle.Bold 2+1\nStyle.User { id: 7 } 4+2\nStyle.Emoji { id: 8 } 7+2\nStyle.Pre { language: c } 10+4\nStyle.Quote { collapsed: false } 15+7\n"
+    assert from_markdown("```one line```")?.entities == [.Pre { offset: 0, length: 8, language: "" }]
+    assert from_markdown("\\*a\\\\ \\q")? == plain("*a\\ \\q")
+}
+
+test "markup that does not end is an error that says where" {
+    for (source, place) in [("ab *c", 3u64), ("`x", 0), ("a ```x", 2), ("||a", 0)] {
+        assert (try from_markdown(source)).err() == .Some(Malformed { at: place })
+    }
+    for (source, place) in [("a<b>c", 1u64), ("<b>a</i>", 4), ("<blink>", 0), ("a < b", 2), ("</b>", 0), ("<a>x</a>", 0), ("<span>x</span>", 0)] {
+        assert (try from_html(source)).err() == .Some(Malformed { at: place })
+    }
+}
+
+test "HTML has the same, under all its names" {
+    let t = from_html("<b>1</b><strong>2</strong><em>3</em><ins>4</ins><del>5</del><span class=\"tg-spoiler\">6</span><tg-spoiler>7</tg-spoiler>&lt;&#33;&#x1F600;&nope;&")?
+    assert t.text == "1234567<!😀&nope;&" && t.entities.len() == 7
+    let more = from_html("<pre><code class='language-c'>x &amp;&amp; y</code></pre><pre>p</pre><pre>q<code>r</code></pre><blockquote expandable>z</blockquote><a href=\"http://x/?a=1&amp;b=2\">l</a><tg-emoji emoji-id=\"5\">👍</tg-emoji>")?
+    assert more.text == "x && ypqrzl👍"
+    assert kinds(more) == "Style.Pre { language: c } 0+6\nStyle.Pre { language:  } 6+1\nStyle.Pre { language:  } 7+2\nStyle.Code 8+1\nStyle.Quote { collapsed: true } 9+1\nStyle.Link { url: http://x/?a=1&b=2 } 10+1\nStyle.Emoji { id: 5 } 11+2\n"
+}
+
+priv fn everything() -> Text {
+    Text {
+        text: "bold _it_ 🩸 x\nquote one\ntwo\ncode() link me 👍 <&>"
+        entities: [
+            .Bold { offset: 0, length: 12 }, .Italic { offset: 5, length: 4 }, .Underline { offset: 5, length: 4 }, .Blockquote { offset: 15, length: 13 }, .Strike { offset: 21, length: 3 }
+            .Pre { offset: 29, length: 6, language: "c" }, .TextUrl { offset: 36, length: 4, url: "http://x/(a)" }, .MentionName { offset: 41, length: 2, user_id: 7 }, .CustomEmoji { offset: 44, length: 2, document_id: 8 }
+            .Spoiler { offset: 47, length: 3 }
+        ]
+    }
+}
+
+test "what is written reads the same again" {
+    let t = everything()
+    assert from_markdown(to_markdown(t))? == t
+    assert from_html(to_html(t))? == t
+    let code = Text { text: "a`b\\c <x>", entities: [.Code { offset: 0, length: 9 }] }
+    assert from_markdown(to_markdown(code))? == code && from_html(to_html(code))? == code
+}
+
+test "styles that cross are written in pieces" {
+    let t = Text { text: "abcd", entities: [.Bold { offset: 0, length: 3 }, .Italic { offset: 1, length: 3 }, .Hashtag { offset: 0, length: 4 }] }
+    assert to_html(t) == "<b>a<i>bc</i></b><i>d</i>"
+    assert from_markdown(to_markdown(t))?.text == "abcd"
+    assert to_html(Text { text: "ab", entities: [.Code { offset: 0, length: 2 }, .Bold { offset: 1, length: 1 }, .Bold { offset: 0, length: 0 }] }) == "<code>ab</code>"
+}
+
+test "any text survives both languages, with any styles" {
+    let pieces = ["*", "_", "[", "]", "(", ")", "~", "`", "|", "\\", ">", "<", "&", "&lt;", "!", "\n", "a", "é", "🩸", "https://x"]
+    let state: u64 = 7
+    for _ in 0..2000 {
+        let text = ""
+        for _ in 0..12 {
+            state = (state * 48271) % 2147483647
+            text.push(pieces[state % pieces.len()])
+        }
+        assert from_markdown(to_markdown(plain(text)))? == plain(text)
+        assert from_html(to_html(plain(text)))? == plain(text)
+        state = (state * 48271) % 2147483647
+        let from = (state % 5).to_i32()
+        let t = Text { text: "$text.", entities: [.Bold { offset: from, length: 4 }, .TextUrl { offset: from + 1, length: 2, url: text }] }
+        let safe = on_whole_characters(t)
+        assert from_html(to_html(safe))? == safe
+        assert from_markdown(to_markdown(safe))? == safe
+    }
+}
+
+/// Leaves out the styles when one would begin or end inside a character.
+priv fn on_whole_characters(t: Text) -> Text {
+    let ends: Vec<i32> = [0]
+    for c in t.text.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        ends.push(ends[ends.len() - 1] + units_in(one))
+    }
+    for e in t.entities {
+        if style_of(e) is .Some((_, offset, length)) && !(ends.contains(offset) && ends.contains(offset + length)) { return plain(t.text) }
+    }
+    t.clone()
+}

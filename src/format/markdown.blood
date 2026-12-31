@@ -1,0 +1,220 @@
+namespace telegore.format
+
+const SPECIAL: str = "_*[]()~`>#+-=|{}.!\\"
+
+/// Reads the Markdown of Telegram's bots, MarkdownV2: `*bold*`, `_italic_`, `__underline__`,
+/// `~strike~`, `||spoiler||`, `[text](url)`, code in backticks and lines that begin with `>`.
+/// Also takes `**bold**`. Put `\` before a character that means itself.
+pub fn from_markdown(source: str) -> Text fails { Malformed } {
+    let b = Builder {}
+    let links: Vec<u64> = []
+    let i: u64 = 0
+    let starts = true
+    while i < source.len() {
+        let rest = source[i..]
+        let quote = b.find(.Quote { collapsed: false })
+        if starts {
+            starts = false
+            if rest.starts_with(">") {
+                if quote.is_none() { b.begin(.Quote { collapsed: false }, i) }
+                i += 1
+                continue
+            }
+            if quote is .Some(place) { b.end(place, 1) }
+        }
+        let c = rest.byte(0)
+        if c == '\\' && rest.len() > 1 && is_special(rest.byte(1)) {
+            b.push(rest[1..2])
+            i += 2
+        } else if rest.starts_with("```") {
+            i += read_block(mut b, rest, i)?
+        } else if c == '`' {
+            let (code, used) = until(rest[1..], "`") ?? { fail Malformed { at: i } }
+            b.begin(.Code, i)
+            b.push(code)
+            b.end(b.open.len() - 1, 0)
+            i += 1 + used
+        } else if rest.starts_with("||") {
+            toggle(mut b, .Spoiler, i)
+            i += 2
+        } else if rest.starts_with("**") {
+            toggle(mut b, .Bold, i)
+            i += 2
+        } else if c == '*' {
+            toggle(mut b, .Bold, i)
+            i += 1
+        } else if rest.starts_with("__") {
+            toggle(mut b, .Underline, i)
+            i += 2
+        } else if c == '_' {
+            toggle(mut b, .Italic, i)
+            i += 1
+        } else if c == '~' {
+            toggle(mut b, .Strike, i)
+            i += 1
+        } else if (c == '[' || rest.starts_with("![")) && link_after(rest) is .Some((url, _)) {
+            b.begin(style_of_link(url), i)
+            links.push(i + end_of_label(rest))
+            i += if c == '!' { 2 } else { 1 }
+        } else if !links.is_empty() && links[links.len() - 1] == i {
+            let _ = links.pop() catch { NotFound {} => 0 }
+            end_link(mut b)
+            let (_, used) = until(rest[2..], ")") ?? { fail Malformed { at: i } }
+            i += 2 + used
+        } else {
+            let to: u64 = 1
+            while to < rest.len() && !rest.is_char_boundary(to) { to += 1 }
+            b.push(rest[..to])
+            starts = c == '\n'
+            i += to
+        }
+    }
+    if b.find(.Quote { collapsed: false }) is .Some(place) { b.end(place, 0) }
+    b.finish()?
+}
+
+/// Writes a text so that [[telegore.format.from_markdown]] reads the same one.
+pub fn to_markdown(text: Text) -> str { render(text, Markdown {}) }
+
+struct Markdown {}
+
+impl Dialect for Markdown {
+    fn begin(language: Markdown, style: Style, mut out: str) {
+        match style {
+            .Pre { language: name } => out.push("```$name\n")
+            .Link { .. } | .User { .. } => out.push("[")
+            .Emoji { .. } => out.push("![")
+            .Quote { .. } => out.push(">")
+            _ => out.push(mark(style))
+        }
+    }
+    fn end(language: Markdown, style: Style, mut out: str) {
+        match style {
+            .Pre { .. } => out.push("```")
+            .Link { url } => out.push("](${escaped(url, ")\\")})")
+            .User { id } => out.push("](tg://user?id=$id)")
+            .Emoji { id } => out.push("](tg://emoji?id=$id)")
+            .Quote { .. } => {}
+            _ => out.push(mark(style))
+        }
+    }
+    fn escape(language: Markdown, c: str, inside: [Style], mut out: str) {
+        let quoted = false
+        let verbatim = false
+        for style in inside {
+            if style is .Quote { .. } { quoted = true }
+            if style is .Code || style is .Pre { .. } { verbatim = true }
+        }
+        if c == "\n" && quoted && !verbatim {
+            out.push("\n>")
+        } else {
+            out.push(escaped(c, if verbatim { "`\\" } else { SPECIAL }))
+        }
+    }
+}
+
+priv fn mark(style: Style) -> str {
+    match style {
+        .Bold => "*"
+        .Italic => "_"
+        .Underline => "__"
+        .Strike => "~"
+        .Spoiler => "||"
+        _ => "`"
+    }
+}
+
+priv fn escaped(text: str, special: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if !std.bytes.of_str(special).contains(text.byte(i)) { continue }
+        out.push(text[from..i])
+        out.push("\\")
+        from = i
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn is_special(c: u8) -> bool { std.bytes.of_str(SPECIAL).contains(c) }
+
+/// Ends a style that is open, in whatever order they began, or begins it.
+priv fn toggle(mut b: Builder, style: Style, at: u64) {
+    if b.find(style) is .Some(place) { b.end(place, 0) } else { b.begin(style, at) }
+}
+
+/// What comes before `stop`, without its escapes, and how long it was with `stop`.
+priv fn until(rest: str, stop: str) -> Option<(str, u64)> {
+    let out = ""
+    let i: u64 = 0
+    while i < rest.len() {
+        if rest[i..].starts_with(stop) { return .Some((out, i + stop.len())) }
+        if rest.byte(i) == '\\' && i + 1 < rest.len() && is_special(rest.byte(i + 1)) { i += 1 }
+        let to = i + 1
+        while to < rest.len() && !rest.is_char_boundary(to) { to += 1 }
+        out.push(rest[i..to])
+        i = to
+    }
+    .None
+}
+
+/// Reads a block of code and returns how long it was.
+priv fn read_block(mut b: Builder, rest: str, at: u64) -> u64 fails { Malformed } {
+    let (code, used) = until(rest[3..], "```") ?? { fail Malformed { at } }
+    let language = ""
+    let line = code.find("\n") catch { NotFound {} => code.len() }
+    if line < code.len() && is_name(code[..line]) {
+        language = code[..line].clone()
+        code = code[line + 1..].clone()
+    }
+    b.begin(.Pre { language }, at)
+    b.push(code)
+    b.end(b.open.len() - 1, 0)
+    3 + used
+}
+
+priv fn is_name(word: str) -> bool {
+    for c in std.bytes.of_str(word) {
+        if c <= ' ' || c >= 0x7f { return false }
+    }
+    true
+}
+
+/// Where the `]` of a label is that begins at the start of `rest`.
+priv fn end_of_label(rest: str) -> u64 {
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < rest.len() {
+        let c = rest.byte(i)
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            if depth == 1 { return i }
+            depth -= 1
+        }
+        i += 1
+    }
+    rest.len()
+}
+
+/// The address of a link whose label begins here.
+priv fn link_after(rest: str) -> Option<(str, u64)> {
+    let end = end_of_label(rest)
+    if end >= rest.len() || !rest[end..].starts_with("](") { return .None }
+    until(rest[end + 2..], ")")
+}
+
+priv fn end_link(mut b: Builder) {
+    let place = b.open.len()
+    while place > 0 {
+        place -= 1
+        if b.open[place].style is .Link { .. } || b.open[place].style is .User { .. } || b.open[place].style is .Emoji { .. } {
+            b.end(place, 0)
+            return
+        }
+    }
+}
