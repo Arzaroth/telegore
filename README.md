@@ -9,9 +9,9 @@ method of Telegram's API.
 **Status** Early. You can sign in by phone or QR code, run a bot, send albums,
 moderate groups and follow updates across restarts. The typed API covers layer 238.
 
-The client uses direct TCP connections and long-lived keys. It has no support yet
-for MTProxy, WebSocket, obfuscated transports, temporary keys or secret chats.
-See the [roadmap](ROADMAP.md).
+The 0.1.0 release uses direct TCP and long-lived keys. The development branch
+also supports obfuscated TCP and MTProxy. WebSocket, temporary keys and secret
+chats are still on the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -99,6 +99,24 @@ loop {
 - Short flood waits are waited out. Longer ones are an error with the time in it.
 - `client.identity()` is what to keep to come back later. Store it like a password:
   whoever has it has the account.
+
+## Transports on the development branch
+
+Direct TCP is the default. Set `Options.transport` to `.Obfuscated` to use
+Telegram’s obfuscated TCP transport. To route every connection through MTProxy,
+supply a socket address and the decoded secret bytes.
+
+```blood
+let options = telegore.Options {
+    api_id: api_id
+    transport: .MtProxy { address: proxy, secret: secret_bytes }
+}
+```
+
+A 16-byte secret selects intermediate framing. A seventeenth byte at the start,
+`0xdd`, selects padded intermediate. Other formats, including fake TLS, are
+rejected. The client never switches to a direct connection if the proxy fails.
+Keep the secret private. A proxy can observe your address and traffic patterns.
 
 ## Why trust it
 

@@ -7,6 +7,20 @@ together. The type of the reply follows from the method.
 The first call of a connection carries an introduction: the API layer, the `api_id`
 and the names from `Options`.
 
+## Connection
+
+`Options.transport` defaults to direct TCP. With `.Obfuscated`, the same data
+centre gets a fresh 64-byte greeting on every connection. With `.MtProxy` the
+proxy address takes precedence over direct addresses. The greeting names the
+target data centre, adding 10,000 for a test account. A restored identity supplies
+the data centre and the choice of test or production servers.
+
+Reconnections, sign-in moves and file transfers keep the route. An unsupported
+proxy secret format fails before the connection opens. The [transport](../decisions/DEC-20261231-45f9b1-obfuscated-transport.md)
+wraps the ordinary MTProto exchange and leaves its authentication checks in place.
+A failed write may have sent only part of a frame. The link then refuses further
+reads and writes. The client must reconnect before sending again.
+
 ## When something goes wrong
 
 - **Broken connection.** The client connects again, waiting longer each time, and

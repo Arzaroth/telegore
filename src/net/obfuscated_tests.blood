@@ -1,0 +1,116 @@
+namespace telegore.net
+
+layer Sequence: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> {
+        let out = [i.to_u8() for i in 0..n]
+        if n == 16 { out[0] = 3 }
+        out
+    }
+}
+
+layer Local = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Sequence }
+
+priv fn exchange(secret: Vec<u8>, dc: i32, size: u64, expected: str, reply: str) needs { Wire, std.sys.Random } fails { std.sys.IoError, LinkError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let address = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+    let peer = exercise(listener, address, secret, dc, reply)?
+    defer std.sys.Net.close_quiet(move peer)
+    verify(peer, size, expected)?
+}
+
+priv fn exercise(listener: std.os.Fd, address: std.sys.SocketAddr, secret: Vec<u8>, dc: i32, reply: str) -> std.os.Fd needs { Wire, std.sys.Random } fails { std.sys.IoError, LinkError } {
+    let link = if dc == 0 { Link.obfuscated(address)? } else { Link.proxy(address, secret, dc)? }
+    defer Link.close(move link)
+    let peer = std.sys.Net.accept(listener)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    let packet = [i.to_u8() for i in 0..24]
+    link.send(packet)?
+    link.send(packet)?
+    let bytes = std.enc.hex_decode_vec(reply) ?? []
+    std.sys.Net.send(peer, bytes.view_of()[..3])?
+    assert link.receive(std.sys.Clock.now() + 1_000_000)?.is_none()
+    std.sys.Net.send(peer, bytes.view_of()[3..])?
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    let plain = Vec.filled(16, 0u8)
+    plain.append_copy([4u8, 0, 0, 0, 97, 98, 99, 100])
+    assert link.receive(deadline)? is .Some(a) && a.view_of() == plain
+    assert link.receive(deadline)? is .Some(b) && b.view_of() == packet
+    assert (try link.receive(deadline)).err() is .Some(.Transport { code }) && code == 404
+    move peer
+}
+
+priv fn verify(peer: std.os.Fd, size: u64, expected: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    while std.sys.Net.recv(peer, mut seen)? > 0 {}
+    assert seen.len() == size
+    assert std.enc.hex_32(std.crypto.sha256(seen)) == expected
+}
+
+test "obfuscated TCP agrees with OpenSSL across the greeting and successive frames" {
+    provide { Local } {
+        exchange([], 0, 120, "0dad4faa4c6379abe1351cde8555d9e6c1394a0b031c1d14a958a71f02317700",
+            "379de370decc064095d931e30a267b69d13db6bde13080768c2794d50101726e6448deeb3d3d971d8f12e707237c572b4230237c999b954250f1a14bebb2fb1f")?
+    }
+}
+
+test "MTProxy mixes the secret into both keys and names a test data centre" {
+    provide { Local } {
+        exchange(Vec.filled(16, 0x99u8), 10002, 120, "7465e7e57d16e671d8f1e610df00efd15b5e200cc0de39816c5251e5b4fc00dc",
+            "a777b966ad0e1b2c168332166aa7cccc176fa07680c63375304da974bbd2fc804ab5f7fe0fb376c46c882bb7c4736f8bfc95f2ea922a056d41e258df0ee47557")?
+    }
+}
+
+test "padded MTProxy carries a negative media id and strips plain, sealed and error padding" {
+    provide { Local } {
+        let secret = Vec.filled(17, 0x99u8)
+        secret[0] = 0xdd
+        exchange(secret, -4, 126, "28f09f5f7e7bd438c35f181f2b8071ae77cf6a871132260f1b482c9db618e086",
+            "a577b966ad0e1b2c168332166aa7cccc176fa07680c63375304da97492e0db804ab4f5fc09b574c6628629b5c2756d89e28bf0e8942c076f53f569ed512ebf9e7117805c0b8ee6fd1e01a8d30d4596b3ebb339")?
+    }
+}
+
+test "the greeting cannot look like another protocol" {
+    for word in [0xefu32, 0x44414548, 0x54534f50, 0x20544547, 0x4954504f, 0x02010316, 0xdddddddd, 0xeeeeeeee] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u32_le(word)
+        bytes.push_u32_le(1)
+        assert !allowed(bytes)
+    }
+    assert !allowed([0u8; 8])
+}
+
+test "bad proxy settings are rejected before dialing" {
+    provide { Local } {
+        let address = std.sys.SocketAddr.localhost(1)
+        assert (try { Link.close(Link.proxy(address, [0u8; 16], 32768)?) }).err() is .Some(.InvalidProxy)
+        assert (try { Link.close(Link.proxy(address, [0u8; 17], 2)?) }).err() is .Some(.InvalidProxy)
+        assert (try { Link.close(Link.proxy(address, [], 2)?) }).err() is .Some(.InvalidProxy)
+    }
+}
+
+test "padded packets must have room for the declared body and at most fifteen extra bytes" {
+    let body = [0u8; 36]
+    assert unpadded(body[..35])? == 20
+    assert (try unpadded(body)).is_err()
+    body[16] = 17
+    assert (try unpadded(body)).is_err()
+    body[0] = 1
+    assert (try unpadded(body[..23])).is_err()
+}
+
+test "a failed write retires the stream before another frame can be sent" {
+    provide { Local } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let link = Link.obfuscated(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?))?
+        defer Link.close(move link)
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.shutdown_write(link.fd)?
+        let packet = [1u8; 24]
+        assert (try link.send(packet)).err() is .Some(.Io { .. })
+        assert (try link.send(packet)).err() is .Some(.Closed)
+        assert (try link.receive(0)).err() is .Some(.Closed)
+    }
+}

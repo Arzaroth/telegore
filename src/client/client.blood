@@ -7,7 +7,15 @@ const FOREVER: u64 = 1 << 62
 
 pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 
+pub enum Transport {
+    Tcp
+    Obfuscated
+    /// The decoded 16-byte secret, optionally prefixed with 0xdd for padded intermediate.
+    MtProxy { address: std.sys.SocketAddr, secret: Vec<u8> }
+}
+
 pub struct Options {
+    pub transport: Transport = .Tcp
     /// Yours, from <https://my.telegram.org>.
     pub api_id: i32
     /// Goes with `api_id`. Only signing in needs it.
@@ -226,7 +234,15 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
 }
 
 priv fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
+    if o.transport is .MtProxy { address, secret } {
+        let offset: i32 = if testing { 10_000 } else { 0 }
+        if dc < 1 || dc >= 10_000 { fail .NoSuchCentre { dc } }
+        return telegore.net.Link.proxy(address, secret, dc + offset) catch { cause => fail .Link { cause } }
+    }
     let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
+    if o.transport is .Obfuscated {
+        return telegore.net.Link.obfuscated(address) catch { cause => fail .Link { cause } }
+    }
     telegore.net.Link.open(address) catch { cause => fail .Link { cause } }
 }
 

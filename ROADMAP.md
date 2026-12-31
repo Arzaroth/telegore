@@ -61,10 +61,15 @@ yardstick for complete.
       _Decided: [counted in lanes](brain/decisions/DEC-20261231-a4f6d2-updates-in-lanes.md)._
 - [x] Remember the place in the stream across restarts.
 
+## 5 - Transports
+
+- [x] Obfuscated TCP and MTProxy with standard and padded intermediate framing.
+      _Decided in [Obfuscated transport](brain/decisions/DEC-20261231-45f9b1-obfuscated-transport.md)._
+- [ ] WebSocket.
+
 ## Later
 
 - [ ] Temporary keys, so that a stolen session is less useful (PFS).
-- [ ] Transports that pass a firewall: obfuscated, WebSocket and MTProxy.
 - [ ] Secret chats.
 - [ ] The processor's AES instructions, when Blood offers them.
 

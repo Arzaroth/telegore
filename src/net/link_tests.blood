@@ -18,7 +18,7 @@ priv fn begin() -> (Link, std.os.Fd) needs { Wire } fails { std.sys.IoError, Lin
 }
 
 test "packets are framed on the way out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let (link, server) = begin()?
         defer std.sys.Net.close_quiet(move server)
         defer Link.close(move link)
@@ -61,6 +61,8 @@ priv fn hang_up_after(move server: std.os.Fd, bytes: [u8]) needs { Wire } fails 
 test "a server that gives up says why" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         assert failure([4u8, 0, 0, 0, 0x6c, 0xfe, 0xff, 0xff])? is .Some(.Transport { code }) && code == 404
+        assert failure([4u8, 0, 0, 0, 0, 0, 0, 128])? is .Some(.Malformed)
+        assert failure([4u8, 0, 0, 0, 1, 0, 0, 0])? is .Some(.Malformed)
         assert failure([1u8, 0])? is .Some(.Closed)
         assert failure([255u8, 255, 255, 255])? is .Some(.Malformed)
     }
