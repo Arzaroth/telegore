@@ -83,6 +83,10 @@ pub fn Session.new(agreed: Agreed, now: std.time.Timestamp) -> Session needs { s
 /// Packs `body`, a serialized method call, with whatever acknowledgements are due.
 pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
     let message = s.next_id(now)
+    s.send_as(now, message, body)?
+}
+
+priv fn Session.send_as(mut s: Session, now: std.time.Timestamp, message: i64, body: [u8]) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
     let sequence = s.next_sequence(true)
     let notices = s.take_notices()
     if notices.is_empty() { return Sent { message, sequence, packet: s.pack(message, sequence, body)? } }
