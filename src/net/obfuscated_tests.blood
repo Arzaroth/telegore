@@ -91,9 +91,26 @@ test "bad proxy settings are rejected before dialing" {
 
 test "padded packets must have room for the declared body and at most fifteen extra bytes" {
     let body = [0u8; 36]
+    assert unpadded(body[..35])? == 20
     assert (try unpadded(body)).is_err()
     body[16] = 17
     assert (try unpadded(body)).is_err()
     body[0] = 1
     assert (try unpadded(body[..23])).is_err()
+}
+
+test "a failed write retires the stream before another frame can be sent" {
+    provide { Local } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let link = Link.obfuscated(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?))?
+        defer Link.close(move link)
+        let peer = std.sys.Net.accept(listener)?
+        std.sys.Net.close_quiet(move peer)
+        let _ = try link.receive(std.sys.Clock.now() + 1_000_000_000)
+        let packet = [1u8; 24]
+        if (try link.send(packet)).is_ok() { assert (try link.send(packet)).is_err() }
+        assert (try link.send(packet)).err() is .Some(.Closed)
+        assert (try link.receive(0)).err() is .Some(.Closed)
+    }
 }

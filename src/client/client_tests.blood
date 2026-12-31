@@ -154,6 +154,7 @@ priv fn greeting(proxy: bool, testing: bool) -> str needs { Network } fails { Er
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
     let config = options(if proxy { 1 } else { port })
+    config.dc = 1
     config.transport = if proxy {
         .MtProxy { address: std.sys.SocketAddr.localhost(port), secret: Vec.filled(16, 0x99u8) }
     } else { .Obfuscated }
@@ -174,8 +175,11 @@ test "transport follows the identity to the right server and a proxy overrides d
         assert greeting(true, false)? == "6be50150f07dfdea90307da8165cd9b2d48fdc087467dd67ce9d0338ec15978b"
         let config = options(1)
         config.transport = .MtProxy { address: std.sys.SocketAddr.localhost(1), secret: [] }
-        config.dc = std.i32.MAX
-        assert (try { Client.close(Client.connect(config, .None)?) }).err() is .Some(.NoSuchCentre { .. })
+        config.testing = false
+        for dc in [0i32, 10_000, 10_002, std.i32.MAX] {
+            config.dc = dc
+            assert (try { Client.close(Client.connect(config, .None)?) }).err() is .Some(.NoSuchCentre { .. })
+        }
     }
 }
 
