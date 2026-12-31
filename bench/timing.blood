@@ -1,0 +1,150 @@
+/// Looks for secrets that decide the time, the way dudect does: https://eprint.iacr.org/2016/1123
+///
+/// Each secret is all zeros or random, as a coin decides. Welch's t-test says whether the times of
+/// the two kinds differ by more than noise explains. It can find a leak and never prove there is none.
+namespace bench.timing
+
+const BATCH: u64 = 500
+const CROPS: u64 = 100
+const ENOUGH: f64 = 1_000.0
+/// The value from which dudect speaks of a leak.
+const LEAK: f64 = 10.0
+const BLOCK: u64 = 512
+
+struct Case {
+    name: str
+    secret_bytes: u64
+    batches: u64
+    work: fn(Vec<u8>) -> u64
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random } {
+    let cases = [
+        Case { name: "AES-256-IGE encryption, by key", secret_bytes: 32, batches: 600, work: encrypt_under }
+        Case { name: "AES-256-IGE decryption, by key", secret_bytes: 32, batches: 600, work: decrypt_under }
+        Case { name: "AES-256-IGE encryption, by text", secret_bytes: BLOCK, batches: 600, work: encrypt_text }
+        Case { name: "AES-256-IGE decryption, by text", secret_bytes: BLOCK, batches: 600, work: decrypt_text }
+        Case { name: "2048-bit power, by exponent", secret_bytes: 256, batches: 30, work: power_to }
+        Case { name: "2048-bit power, by base", secret_bytes: 256, batches: 30, work: power_of }
+        Case { name: "to check the method, a secret nobody reads", secret_bytes: BLOCK, batches: 600, work: ignore }
+    ]
+    let failed = false
+    for case in cases {
+        let t = measure(case)
+        if t >= LEAK { failed = true }
+        say("${case.name}: |t| = ${std.text.fmt_f64_fixed(t, 2)}, ${if t >= LEAK { "LEAKS" } else { "no leak seen" }}")
+    }
+    let t = measure(Case { name: "", secret_bytes: 256, batches: 600, work: compare_carelessly })
+    if t < LEAK { failed = true }
+    say("to check the method, a comparison that stops early: |t| = ${std.text.fmt_f64_fixed(t, 2)}, ${if t >= LEAK { "found" } else { "MISSED" }}")
+    if failed { 1 } else { 0 }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn encrypt_under(key: Vec<u8>) -> u64 {
+    let data = Vec.filled<u8>(BLOCK, 1)
+    telegore.crypto.Aes256.new(key).ige_encrypt(Vec.filled<u8>(32, 9), mut data)
+    data[BLOCK - 1].to_u64()
+}
+
+fn decrypt_under(key: Vec<u8>) -> u64 {
+    let data = Vec.filled<u8>(BLOCK, 1)
+    telegore.crypto.Aes256.new(key).ige_decrypt(Vec.filled<u8>(32, 9), mut data)
+    data[BLOCK - 1].to_u64()
+}
+
+fn encrypt_text(text: Vec<u8>) -> u64 {
+    let data = text.clone()
+    telegore.crypto.Aes256.new(Vec.filled<u8>(32, 7)).ige_encrypt(Vec.filled<u8>(32, 9), mut data)
+    data[BLOCK - 1].to_u64()
+}
+
+fn decrypt_text(text: Vec<u8>) -> u64 {
+    let data = text.clone()
+    telegore.crypto.Aes256.new(Vec.filled<u8>(32, 7)).ige_decrypt(Vec.filled<u8>(32, 9), mut data)
+    data[BLOCK - 1].to_u64()
+}
+
+fn power_to(exponent: Vec<u8>) -> u64 { raised(telegore.crypto.U2048.from_u64(3), exponent) }
+
+fn power_of(base: Vec<u8>) -> u64 {
+    let below = base.clone()
+    below[0] = 0
+    raised(telegore.crypto.U2048.from_be(below) ?? telegore.crypto.U2048.from_u64(0), Vec.filled<u8>(256, 0xa5))
+}
+
+fn raised(base: telegore.crypto.U2048, exponent: Vec<u8>) -> u64 {
+    let odd = telegore.crypto.U2048.from_be(Vec.filled<u8>(256, 0xc5)) ?? telegore.crypto.U2048.from_u64(3)
+    let .Some(m) = telegore.crypto.Modulus.new(odd) else { return 0 }
+    m.power(base, exponent).to_be()[255].to_u64()
+}
+
+fn ignore(_: Vec<u8>) -> u64 {
+    let text = Vec.filled<u8>(BLOCK, 1)
+    decrypt_text(text)
+}
+
+fn compare_carelessly(guess: Vec<u8>) -> u64 {
+    for i in 0..guess.len() {
+        if std.u8.black_box(guess[i]) != 0 { return i }
+    }
+    guess.len()
+}
+
+/// The times of the two kinds of secret, as running means and squared differences.
+@derive(Copy)
+struct Times {
+    count: [f64; 2] = [0.0, 0.0]
+    mean: [f64; 2] = [0.0, 0.0]
+    spread: [f64; 2] = [0.0, 0.0]
+}
+
+fn Times.add(mut s: Times, kind: u64, time: f64) {
+    s.count[kind] += 1.0
+    let off = time - s.mean[kind]
+    s.mean[kind] += off / s.count[kind]
+    s.spread[kind] += off * (time - s.mean[kind])
+}
+
+fn Times.t(s: Times) -> f64 {
+    if s.count[0] < ENOUGH || s.count[1] < ENOUGH { return 0.0 }
+    let noise = s.spread[0] / (s.count[0] - 1.0) / s.count[0] + s.spread[1] / (s.count[1] - 1.0) / s.count[1]
+    if noise == 0.0 { return 0.0 }
+    std.f64.abs((s.mean[0] - s.mean[1]) / std.f64.sqrt(noise))
+}
+
+/// The highest t over all the times and over those below each of a hundred limits, since what
+/// interrupts a run only ever makes it longer.
+fn measure(case: Case) -> f64 needs { std.sys.Random } {
+    let limits: Vec<u64> = []
+    let tests = Vec.filled<Times>(CROPS + 1, Times {})
+    for round in 0..case.batches + 1 {
+        let kinds = std.sys.Random.bytes(BATCH) catch { _ => return LEAK }
+        let secrets = std.sys.Random.bytes(BATCH * case.secret_bytes) catch { _ => return LEAK }
+        let times: Vec<u64> = []
+        let secret = Vec.filled<u8>(case.secret_bytes, 0)
+        for i in 0..BATCH {
+            let mask = (std.crypto.ct_mask_u64((kinds[i] & 1).to_u64()) & 255).to_u8()
+            for j in 0..case.secret_bytes { secret[j] = secrets[i * case.secret_bytes + j] & mask }
+            let began = std.perf.now_ns()
+            let _ = std.u64.black_box((case.work)(secret))
+            times.push(std.perf.now_ns() - began)
+        }
+        if round == 0 {
+            times.sort()
+            for i in 0..CROPS { limits.push(times[(BATCH.to_f64() * (1.0 - std.f64.pow(0.5, 0.1 * (i + 1).to_f64()))).to_u64()]) }
+            continue
+        }
+        for i in 0..BATCH {
+            let kind = (kinds[i] & 1).to_u64()
+            tests[CROPS].add(kind, times[i].to_f64())
+            for j in 0..CROPS {
+                if times[i] < limits[j] { tests[j].add(kind, times[i].to_f64()) }
+            }
+        }
+    }
+    let worst = 0.0
+    for one in tests { worst = std.num.max(worst, one.t()) }
+    worst
+}
