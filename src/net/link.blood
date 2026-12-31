@@ -23,6 +23,7 @@ pub linear struct Link {
     priv outgoing: Option<telegore.crypto.CtrStream> = .None
     priv incoming: Option<telegore.crypto.CtrStream> = .None
     priv padded: bool = false
+    priv failed: bool = false
 }
 
 pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
@@ -67,12 +68,13 @@ priv fn Link.start(move fd: std.os.Fd, hello: [u8]) -> Link needs { std.sys.Net,
 }
 
 pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll } {
-    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _ } = move l
+    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed: _ } = move l
     let _ = try std.sys.Poll.close(mut poller)
     std.sys.Net.close_quiet(move fd)
 }
 
 pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random } fails { LinkError } {
+    if l.failed { fail .Closed }
     let extra = if l.padded { random(16)? } else { [] }
     let padding = if l.padded { (extra[0] & 15).to_u64() } else { 0 }
     let length = packet.len() + padding
@@ -81,12 +83,18 @@ pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random 
     framed.push_bytes(packet)
     if padding > 0 { framed.push_bytes(extra.view_of()[1..1 + padding]) }
     apply(mut l.outgoing, mut framed.slice_mut(0, 4 + length))
-    std.sys.Net.send(l.fd, framed) catch { cause => fail .Io { cause } }
+    std.sys.Net.send(l.fd, framed) catch {
+        cause => {
+            l.failed = true
+            fail .Io { cause }
+        }
+    }
 }
 
 /// The next packet, or nothing if none is whole when the monotonic clock reads `deadline`.
 /// What did arrive is kept for the next call.
 pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    if l.failed { fail .Closed }
     loop {
         if l.packet()? is .Some(packet) { return .Some(packet) }
         let now = std.sys.Clock.now()
