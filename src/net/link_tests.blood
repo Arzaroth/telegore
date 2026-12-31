@@ -30,7 +30,7 @@ test "packets are framed on the way out" {
 }
 
 test "packets are put together from pieces" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let (link, server) = begin()?
         defer std.sys.Net.close_quiet(move server)
         defer Link.close(move link)
@@ -42,7 +42,7 @@ test "packets are put together from pieces" {
     }
 }
 
-priv fn failure(bytes: [u8]) -> Option<LinkError> needs { Wire } fails { std.sys.IoError, LinkError } {
+priv fn failure(bytes: [u8]) -> Option<LinkError> needs { Wire, std.sys.Random } fails { std.sys.IoError, LinkError } {
     let (link, server) = begin()?
     defer Link.close(move link)
     hang_up_after(move server, bytes)?
@@ -59,7 +59,7 @@ priv fn hang_up_after(move server: std.os.Fd, bytes: [u8]) needs { Wire } fails 
 }
 
 test "a server that gives up says why" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         assert failure([4u8, 0, 0, 0, 0x6c, 0xfe, 0xff, 0xff])? is .Some(.Transport { code }) && code == 404
         assert failure([4u8, 0, 0, 0, 0, 0, 0, 128])? is .Some(.Malformed)
         assert failure([4u8, 0, 0, 0, 1, 0, 0, 0])? is .Some(.Malformed)
