@@ -11,6 +11,7 @@ pub enum Error {
     KeyExpired
     /// Telegram declined to bind a temporary key.
     BindingFailed
+    Secret { cause: telegore.secret.Problem }
     Link { cause: telegore.net.LinkError }
     Handshake { cause: telegore.mtproto.HandshakeError }
     Exchange { cause: telegore.mtproto.ExchangeError }
