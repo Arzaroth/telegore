@@ -1,0 +1,61 @@
+namespace telegore
+
+test "a bot answers buttons and inline queries, and says what it can do" {
+    provide { Staged } {
+        let near = telegore.api.InputBotInlineMessageID.InputBotInlineMessageID { dc_id: 2, id: 3, access_hash: 4 }
+        let rows = inline_buttons([[button("Go", b"go"), link_button("Site", "http://x")]])
+        let far = telegore.api.InputBotInlineMessageID.InputBotInlineMessageID64 { dc_id: 2, owner_id: 1, id: 3, access_hash: 4 }
+        let result = telegore.api.InputBotInlineResult.InputBotInlineResult { id: "1", type: "article", title: .Some("Title"), description: .Some("about"), send_message: .Text { message: "hi", entities: .None, reply_markup: .Some(rows.clone()) } }
+        let steps = [
+            expect(telegore.api.messages.SendMessage { peer: ANNA, message: "?", random_id: 2, reply_markup: .Some(rows) }, told([.MessageID { id: 1, random_id: 2 }, .NewMessage { message: said(1, "?", .User { user_id: 7 }), pts: 1, pts_count: 1 }]))
+            expect(telegore.api.messages.SetBotCallbackAnswer { alert: true, query_id: 5, message: .Some("ok"), cache_time: 0 }, true)
+            expect(telegore.api.messages.SetInlineBotResults { query_id: 6, results: [result], cache_time: 60, next_offset: .Some("20") }, true)
+            expect(telegore.api.messages.EditInlineBotMessage { id: near.clone(), message: .Some("new") }, true)
+            expect(telegore.api.messages.EditInlineBotMessage { id: far.clone(), message: .Some("newer") }, true)
+            expect(telegore.api.bots.SetBotCommands { scope: .Default, lang_code: "", commands: [telegore.api.BotCommand { command: "start", description: "Begin" }] }, true)
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 6 }
+        assert id_of(client.send(ANNA, Outgoing { text: "?", buttons: .Some(inline_buttons([[button("Go", b"go"), link_button("Site", "http://x")]])) })?) == 1
+        client.answer_button(5, .Some("ok"), true)?
+        let hi = client.article("1", "Title", "about", Outgoing { text: "hi", buttons: .Some(inline_buttons([[button("Go", b"go"), link_button("Site", "http://x")]])) })
+        client.answer_inline(6, [hi], 60, .Some("20"))?
+        client.edit_inline(near, Outgoing.plain("new"))?
+        client.edit_inline(far, Outgoing.plain("newer"))?
+        client.set_commands([("start", "Begin")])?
+    }
+}
+
+test "a user presses buttons and sends results" {
+    provide { Staged } {
+        let answer = telegore.api.messages.BotCallbackAnswer { message: .Some("pressed"), cache_time: 0 }
+        let results = telegore.api.messages.BotResults { query_id: 8, results: [], cache_time: 0, users: [anna()] }
+        let steps = [
+            expect(telegore.api.messages.GetBotCallbackAnswer { peer: ANNA, msg_id: 1, data: .Some([1, 2]) }, answer)
+            expect(telegore.api.messages.GetInlineBotResults { bot: .InputUser { user_id: 7, access_hash: 70 }, peer: CLUB, query: "cats", offset: "" }, results)
+            expect(telegore.api.messages.SendInlineBotResult { peer: CLUB, random_id: 2, query_id: 8, id: "a" }, told(new_in_club(80, 2)))
+            reply(told([]))
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 4 }
+        assert client.press(ANNA, 1, [1, 2])? == answer
+        assert client.ask_inline(ANNA, CLUB, "cats", "")?.query_id == 8 && client.address(.User { user_id: 7 }) == .Some(ANNA)
+        assert id_of(client.send_inline(CLUB, 8, "a")?) == 80
+        assert (try client.send_inline(CLUB, 8, "a")).err() is .Some(.Unsupported { .. })
+        assert (try client.ask_inline(CLUB, CLUB, "", "")).err() is .Some(.Unsupported { .. })
+    }
+}
+
+test "keyboards and results have the shape Telegram wants" {
+    assert keyboard([["a", "b"], ["c"]]) is .KeyboardMarkup { resize, rows, .. } && resize && rows.len() == 2 && rows[0].buttons[1].text == "b"
+    assert no_keyboard() is .KeyboardHide { .. }
+    provide { Staged } {
+        let (client, server) = at_home([reply(true)], [])?
+        defer { assert done(move client, move server) == 1 }
+        client.show_typing(ANNA)?
+        assert client.inline_file("1", "file", "T", stored(3), Outgoing.plain("c")) is .Some(.Document { title, .. }) && title == .Some("T")
+        let shot = RemoteFile { dc: 2, location: .PhotoFileLocation { id: 1, access_hash: 2, file_reference: [3], thumb_size: "x" } }
+        assert client.inline_file("1", "photo", "T", shot, Outgoing.plain("c")) is .Some(.Photo { .. })
+        assert client.inline_file("1", "photo", "T", RemoteFile { dc: 2, location: .TakeoutFileLocation }, Outgoing.plain("c")).is_none()
+    }
+}
