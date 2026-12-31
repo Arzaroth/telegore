@@ -203,7 +203,7 @@ priv fn words(all: [u32]) -> std.bytes.Bytes {
     out
 }
 
-priv fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
+fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
 
 priv fn result(request: i64, body: [u8]) -> std.bytes.Bytes {
     let out = words([RPC_RESULT])

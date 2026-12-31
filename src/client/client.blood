@@ -3,6 +3,7 @@ namespace telegore
 
 const NS_PER_SECOND: u64 = 1_000_000_000
 const HANDSHAKES: u64 = 3
+const FOREVER: u64 = 1 << 62
 
 pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 
@@ -30,7 +31,7 @@ pub struct Options {
     /// Addresses that go before `address` and before Telegram's own.
     pub centres: Vec<Centre> = []
     /// After this long without a word from Telegram, ask whether it is still there. As long again
-    /// without an answer, and the client connects anew.
+    /// without an answer, and the client connects anew. 0 for never.
     pub quiet_seconds: u64 = 60
     /// How many parts of a file may be on their way at once.
     pub parts_at_once: u64 = 4
@@ -144,7 +145,7 @@ fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error 
     if (c.exchange.wake(wall) catch { _ => fail .NoRandomness }) is .Some(next) {
         until = std.num.min(deadline, std.sys.Clock.now() + (next.ns - wall.ns).to_u64())
     }
-    let quiet = c.options.quiet_seconds * NS_PER_SECOND
+    let quiet = if c.options.quiet_seconds == 0 { FOREVER } else { c.options.quiet_seconds * NS_PER_SECOND }
     let asked = c.pinged > c.heard
     until = std.num.min(until, (if asked { c.pinged } else { c.heard }) + quiet)
     c.flush()?

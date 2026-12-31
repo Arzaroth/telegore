@@ -5,10 +5,11 @@ namespace telegore
 pub fn Client.follow(mut c: Client, place: Option<Place>) needs { Network } fails { Error } {
     if place is .Some(p) {
         c.feed = Feed.from(p)
-        c.feed.hurry(ASK, 0)
+        c.feed.ask(ACCOUNT, 0)
+        for channel in p.behind { c.feed.ask(channel, 0) }
     } else {
         c.feed = Feed.from(Place.of(c.call(telegore.api.updates.GetState {})?))
-        c.feed.hurry(ASK, std.sys.Clock.now() + SILENCE_NS)
+        c.feed.ask(ACCOUNT, std.sys.Clock.now() + SILENCE_NS)
     }
     c.feed.following = true
     let _ = c.exchange.was_interrupted()
@@ -16,33 +17,40 @@ pub fn Client.follow(mut c: Client, place: Option<Place>) needs { Network } fail
 
 /// How far the program is, for [[telegore.Client.follow]]. Keep it after handling what
 /// [[telegore.Client.next]] gave, together with [[telegore.Client.addresses]].
-pub fn Client.place(c: Client) -> Place { c.feed.given.clone() }
+pub fn Client.place(c: Client) -> Place { c.feed.place() }
 
 /// The next thing that happens in the account, in order and once, or nothing within `seconds`.
 /// Fails with `Missed` when Telegram no longer knows all that happened, and can be called again.
 pub fn Client.next(mut c: Client, seconds: u64) -> Option<telegore.api.Update> needs { Network } fails { Error } {
     if !c.feed.following { c.follow(.None)? }
     let deadline = std.sys.Clock.now() + seconds * NS_PER_SECOND
+    let asked = false
     loop {
-        while c.exchange.update() is .Some(body) {
-            let wire = telegore.tl.Reader.new(body)
-            let updates: telegore.api.Updates = telegore.tl.read_last(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
-            c.take_in(updates)
-        }
-        if c.exchange.was_interrupted() { c.feed.hurry(ASK, 0) }
+        c.listen()?
+        if c.exchange.was_interrupted() { c.feed.ask(ACCOUNT, 0) }
         if c.feed.pop() is .Some(item) {
             if item.lost { fail .Missed }
             if item.update is .Some(update) { return .Some(update.clone()) }
             continue
         }
         let now = std.sys.Clock.now()
-        if c.feed.ripe(now) is .Some(lane) {
+        if (!asked || now < deadline) && c.feed.ripe(now) is .Some(lane) {
             c.catch_up(lane)?
+            asked = true
             continue
         }
         if now >= deadline { return .None }
         c.exchange.settle(std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
         c.advance(std.num.min(deadline, c.feed.wake()))?
+    }
+}
+
+/// Takes in what Telegram said unasked.
+priv fn Client.listen(mut c: Client) needs { std.sys.Clock } fails { Error } {
+    while c.exchange.update() is .Some(body) {
+        let wire = telegore.tl.Reader.new(body)
+        let updates: telegore.api.Updates = telegore.tl.read_last(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
+        c.take_in(updates)
     }
 }
 
@@ -56,15 +64,17 @@ fn Client.take_in(mut c: Client, updates: telegore.api.Updates) needs { std.sys.
         _ => .None
     }
     if writer is .Some(user_id) && c.address(.User { user_id }).is_none() {
-        c.feed.hurry(ASK, now)
+        c.feed.ask(ACCOUNT, now)
     } else {
         c.feed.take(updates, now)
     }
 }
 
-/// Takes in the updates that a reply holds. Telegram tells them nowhere else.
+/// Takes in the updates that a reply holds, after those that came before it. Telegram tells them
+/// nowhere else.
 fn Client.overhear(mut c: Client, reply: Vec<u8>) needs { std.sys.Clock } {
     if !c.feed.following { return }
+    if (try c.listen()).is_err() { c.feed.ask(ACCOUNT, 0) }
     if held_in<telegore.api.Updates>(reply) is .Some(updates) {
         c.take_in(updates)
     } else if held_in<telegore.api.messages.InvitedUsers>(reply) is .Some(invited) {
@@ -126,8 +136,8 @@ priv fn Client.catch_up(mut c: Client, lane: i64) needs { Network } fails { Erro
         .Err(e) => {
             if is_passing(e) {
                 c.feed.postpone(lane, std.sys.Clock.now())
-            } else if e is .Refused { code, .. } && (code == 400 || code == 403 || code == 406) {
-                c.feed.forget(lane)
+            } else if e is .Refused { code, reason } && (code == 400 || code == 403 || code == 406) {
+                if ["CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHANNEL_PUBLIC_GROUP_NA", "USER_BANNED_IN_CHANNEL"].to_vec().contains(reason) { c.feed.forget(lane) } else { c.feed.lose(lane) }
             } else {
                 fail e.clone()
             }

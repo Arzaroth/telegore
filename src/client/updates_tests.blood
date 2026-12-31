@@ -65,25 +65,28 @@ test "what cannot be asked now is asked later, and what is gone is let go" {
         defer { assert done(move client, move server) == steps.len() }
         client.follow(.Some(place))?
         assert (try client.next(1)).err() is .Some(.Missed)
-        assert client.next(0)?.is_none() && client.feed.ripe(std.sys.Clock.now()).is_none() && client.feed.ripe(std.sys.Clock.now() + RETRY_NS).is_some()
+        assert client.next(1)?.is_none() && client.feed.ripe(std.sys.Clock.now()).is_none() && client.feed.ripe(std.sys.Clock.now() + RETRY_NS).is_some()
     }
 }
 
 test "a channel that is closed to us is forgotten" {
     provide { Staged } {
-        let steps = [reply(state(10, 1)), refused(400, "CHANNEL_PRIVATE"), refused(401, "AUTH_KEY_UNREGISTERED"), refused(401, "AUTH_KEY_UNREGISTERED")]
+        let steps = [reply(state(10, 1)), refused(400, "CHANNEL_PRIVATE"), refused(400, "PERSISTENT_TIMESTAMP_INVALID"), refused(401, "AUTH_KEY_UNREGISTERED"), refused(401, "AUTH_KEY_UNREGISTERED")]
         let (client, server) = at_home(steps.to_vec(), [])?
-        defer { assert done(move client, move server) == 4 }
+        defer { assert done(move client, move server) == 5 }
         client.follow(.None)?
         client.take_in(boxed([came_in_club(5)], 0))
         client.take_in(boxed([.ChannelTooLong { channel_id: 9 }], 0))
         assert heard(mut client, 0)? == .Some(5) && heard(mut client, 0)?.is_none() && client.place().channels.is_empty()
         client.take_in(boxed([came_in_club(5)], 0))
         client.take_in(boxed([.ChannelTooLong { channel_id: 9 }], 0))
+        assert heard(mut client, 0)? == .Some(5) && heard(mut client, 0)? == .Some(0) && client.place().channels.is_empty()
+        client.take_in(boxed([came_in_club(5)], 0))
+        client.take_in(boxed([.ChannelTooLong { channel_id: 9 }], 0))
         assert heard(mut client, 0)? == .Some(5) && (try client.next(0)).err() is .Some(.Refused { .. })
         client.feed = Feed.from(start())
         client.feed.following = true
-        client.feed.hurry(ASK, 0)
+        client.feed.ask(ACCOUNT, 0)
         assert (try client.next(0)).err() is .Some(.Refused { code, .. }) && code == 401
     }
 }
@@ -128,5 +131,52 @@ test "words that make no sense are an error" {
         let (client, server) = at_home([.Tell { update: [9, 9, 9, 9], body: telegore.tl.encode(state(10, 1)) }], [])?
         defer { assert done(move client, move server) == 1 }
         assert (try client.next(1)).err() is .Some(.Unreadable { .. })
+    }
+}
+
+test "a reply does not overtake what was said before it" {
+    provide { Staged } {
+        let steps = [reply(state(10, 1)), push(boxed([came_in_club(3)], 0), boxed([.MessageID { id: 4, random_id: 2 }, came_in_club(4)], 0)), push(boxed([came_in_club(5)], 0), telegore.api.messages.AffectedMessages { pts: 6, pts_count: 1 })]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 3 }
+        client.follow(.None)?
+        assert id_of(client.send(CLUB, Outgoing.plain("c"))?) == 4
+        client.delete(CLUB, [4], true)?
+        assert heard(mut client, 0)? == .Some(3) && heard(mut client, 0)? == .Some(4) && heard(mut client, 0)? == .Some(5) && client.place().channels.get_cloned(9) == .Some(6)
+    }
+}
+
+test "what one account heard is not told to the next" {
+    provide { Staged } {
+        let (client, server) = at_home([reply(state(10, 1)), push(boxed([came(11)], 0), telegore.api.auth.LoggedOut {}), reply(state(50, 1))], [])?
+        defer { assert done(move client, move server) == 3 }
+        client.follow(.None)?
+        client.sign_out()?
+        assert client.next(0)?.is_none() && client.place().pts == 50
+    }
+}
+
+test "a program goes on in channels it was behind in" {
+    provide { Staged } {
+        let steps = [expect(ask_since(10), nothing_new()), expect(ask_club(40), telegore.api.updates.ChannelDifference.Empty { final: true, pts: 40 })]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 2 }
+        client.remember([], [club()])
+        client.options.quiet_seconds = 0
+        let place = start()
+        place.date = 200
+        place.channels.insert(9, 40)
+        place.behind = [9]
+        client.follow(.Some(place))?
+        assert client.next(1)?.is_none() && client.place().behind.is_empty()
+    }
+}
+
+test "a change that Telegram never finishes is given up" {
+    provide { Staged } {
+        let same = reply(telegore.api.messages.AffectedHistory { pts: 1, pts_count: 1, offset: 1 })
+        let (client, server) = at_home([same.clone(), same.clone(), same.clone(), same], [])?
+        defer { assert done(move client, move server) == 4 }
+        assert (try client.clear(ANNA, false)).err() is .Some(.Unsupported { .. }) && (try client.unpin_all(ANNA)).err() is .Some(.Unsupported { .. })
     }
 }

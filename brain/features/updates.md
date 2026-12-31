@@ -23,8 +23,11 @@ says how far its lane is after it. The client [keeps the count](../decisions/DEC
   Telegram for what is missing.
 - **After a broken connection**, or a quarter of an hour without asking, the client asks
   whether it missed something.
-- **When Telegram has trouble** it is asked again five seconds later. The other lanes go
-  on.
+- **When Telegram has trouble**, or its answer leads nowhere, it is asked again five
+  seconds later. The other lanes go on.
+
+Someone typing has no lane. Telegram counts the containers of such updates instead, and
+the client opens those in order.
 
 Telegram does not keep everything for ever. When it dropped something in the account,
 `Client.next` fails with `Missed` once and then goes on. For a channel it gives a
@@ -34,7 +37,11 @@ Telegram does not keep everything for ever. When it dropped something in the acc
 
 `Client.place` says how far the program is. Keep it after handling an update, together
 with `Client.addresses` and the [identity](sign-in.md), and give it to `Client.follow` next
-time. A program that stops between handling and keeping gets the same update again.
+time. It also names the channels where something was still on its way.
+
+A program that stops between handling and keeping gets the same update again. What was
+missing and came in one piece has one place, at its end, so a program that stops halfway
+gets that piece again from its beginning.
 
 Without a place, `Client.next` begins with what happens from now on.
 

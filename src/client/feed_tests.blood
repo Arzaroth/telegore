@@ -40,9 +40,9 @@ test "the place is where the program is, not where the network is" {
     f.take(boxed([came(11), came(12), .Config], 2), 0)
     assert f.given == start() && f.seen.pts == 12 && f.seen.seq == 2
     let _ = f.pop()
-    assert f.given.pts == 10
+    assert f.given.pts == 11
     let _ = f.pop()
-    assert f.given.pts == 11 && f.given.seq == 1
+    assert f.given.pts == 12 && f.given.seq == 1
     let _ = f.pop()
     assert f.given.pts == 12 && f.given.seq == 2 && f.given.date == 102 && f.pop().is_none()
 }
@@ -67,25 +67,86 @@ test "what Telegram dropped is said once" {
     assert f.ripe(0) == .Some(ACCOUNT) && f.given.pts == 10 && ready(mut f) == [-1] && f.given.pts == 500
 }
 
-test "containers are opened in order" {
+priv fn typing(user_id: i64) -> telegore.api.Update { .UserTyping { user_id, action: .SendMessageTypingAction } }
+
+priv fn typists(mut f: Feed) -> Vec<i64> {
+    let out: Vec<i64> = []
+    while f.pop() is .Some(item) { out.push(if item.update is .Some(.UserTyping { user_id, .. }) { user_id } else { 0 }) }
+    out
+}
+
+priv fn settled(pts: i32, seq: i32) -> telegore.api.updates.Difference { .Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(pts, seq) } }
+
+test "containers are opened in order, but do not hold up what has a lane" {
     let f = Feed.from(start())
-    f.take(boxed([came(13)], 4), 0)
-    f.take(.Combined { updates: [came(12)], users: [], chats: [], date: 5, seq_start: 3, seq: 3 }, 0)
-    assert ready(mut f).is_empty() && f.ripe(GAP_NS) == .Some(ACCOUNT)
-    f.take(boxed([came(11)], 2), 0)
-    assert ready(mut f) == [11, 12, 13] && f.seen.seq == 4 && f.wake() == std.u64.MAX
-    f.take(boxed([.Config], 4), 0)
-    assert ready(mut f).is_empty()
-    f.take(boxed([came(14)], 6), 0)
-    f.take(boxed([came(15)], 7), 0)
-    f.take(boxed([came(15)], 7), 0)
-    f.fill(.Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(13, 4) }, 9)
-    assert f.ripe(9 + GAP_NS) == .Some(ACCOUNT)
-    f.fill(.Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(14, 6) }, 9)
-    assert ready(mut f) == [15] && f.seen.seq == 7
-    f.take(boxed([came(16)], 9), 0)
-    f.fill(.Empty { date: 1, seq: 7 }, 9)
-    assert ready(mut f) == [16] && f.seen.seq == 9
+    f.take(boxed([typing(4), came(11)], 4), 0)
+    assert ready(mut f) == [11] && f.ripe(GAP_NS) == .Some(ACCOUNT)
+    f.take(.Combined { updates: [typing(3)], users: [], chats: [], date: 5, seq_start: 3, seq: 3 }, 0)
+    f.take(boxed([typing(2)], 2), 0)
+    assert typists(mut f) == [2, 3, 4] && f.seen.seq == 4 && f.wake() == std.u64.MAX
+    f.take(boxed([typing(4), came(12)], 4), 0)
+    assert ready(mut f) == [12]
+}
+
+test "containers that stay early are opened once Telegram has nothing more" {
+    let f = Feed.from(start())
+    for n in [7i32, 6, 7] { f.take(boxed([typing(n.to_i64())], n), 0) }
+    f.fill(settled(10, 4), 9)
+    assert typists(mut f).is_empty() && f.ripe(9 + GAP_NS) == .Some(ACCOUNT)
+    f.fill(.Empty { date: 1, seq: 4 }, 9)
+    assert typists(mut f) == [6, 7] && f.seen.seq == 7
+    f.take(boxed([typing(9)], 9), 0)
+    f.fill(settled(10, 9), 9)
+    assert typists(mut f).is_empty() && f.seen.seq == 9
+}
+
+test "giving in repeats nothing and goes back nowhere" {
+    let f = Feed.from(start())
+    f.take(boxed([came(13), came(13)], 0), 0)
+    f.fill(.Empty { date: 1, seq: 1 }, 0)
+    assert ready(mut f) == [13]
+    f.take(boxed([came(15)], 0), 0)
+    f.fill(.TooLong { pts: 500 }, 0)
+    f.fill(.Empty { date: 1, seq: 1 }, 0)
+    assert ready(mut f) == [-1] && f.seen.pts == 500
+}
+
+test "an answer that leads nowhere is not asked for again at once" {
+    let f = Feed.from(start())
+    let same = telegore.api.updates.Difference.Slice { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], intermediate_state: telegore.api.updates.State { pts: 10, qts: 5, date: 100, seq: 1, unread_count: 0 } }
+    f.fill(same, 0)
+    f.take(boxed([came(15)], 0), 0)
+    f.take(.TooLong, 0)
+    assert f.ripe(RETRY_NS - 1).is_none() && f.wake() == RETRY_NS && f.ripe(RETRY_NS) == .Some(ACCOUNT)
+    f.fill(.TooLong { pts: 10 }, 0)
+    assert f.ripe(RETRY_NS - 1).is_none() && f.ripe(RETRY_NS) == .Some(ACCOUNT)
+    f.fill(settled(10, 1), 0)
+    f.take(boxed([came_in_club(5)], 0), 0)
+    f.fill_channel(9, .Empty { final: false, pts: 5 }, 0)
+    assert f.ripe(RETRY_NS - 1).is_none() || f.ripe(RETRY_NS - 1) == .Some(ACCOUNT)
+    assert f.asks.get_cloned(9) == .Some(RETRY_NS)
+}
+
+test "a channel that has more to say is asked, whatever else arrives" {
+    let f = Feed.from(start())
+    f.take(boxed([came_in_club(10)], 0), 0)
+    f.take(boxed([.ChannelTooLong { channel_id: 9, pts: .Some(20) }], 0), 0)
+    f.take(boxed([came_in_club(11)], 0), 0)
+    assert ready(mut f) == [10, 11] && f.ripe(0) == .Some(9)
+    f.fill_channel(9, .Empty { final: false, pts: 12 }, 0)
+    assert f.ripe(0) == .Some(9) && f.seen.channels.get_cloned(9) == .Some(12)
+    f.fill_channel(9, .TooLong { final: false, dialog: dialog(.Some(19)), messages: [], chats: [], users: [] }, 0)
+    assert f.ripe(0) == .Some(9)
+}
+
+test "the place knows which channels still have something for the program" {
+    let f = Feed.from(start())
+    f.take(boxed([came(11), came_in_club(41), came_in_club(42)], 0), 0)
+    let _ = f.pop()
+    assert f.place().pts == 11 && f.place().channels.get_cloned(9) == .Some(40) && f.place().behind == [9]
+    assert ready(mut f) == [41, 42] && f.place().behind.is_empty()
+    f.take(boxed([came_in_club(44)], 0), 0)
+    assert f.place().behind == [9] && Place.from_bytes(f.place().to_bytes()) == .Some(f.place())
 }
 
 test "a channel counts on its own" {
@@ -119,7 +180,7 @@ test "a channel with too much to say is started over" {
     f.fill_channel(9, .TooLong { final: true, dialog: dialog(.Some(90)), messages: [], chats: [], users: [] }, 0)
     assert f.pop() is .Some(item) && item.update == .Some(.ChannelTooLong { channel_id: 9, pts: .Some(90) }) && f.ripe(GAP_NS) == .Some(9)
     f.fill_channel(9, .TooLong { final: true, dialog: dialog(.None), messages: [], chats: [], users: [] }, 0)
-    assert f.seen.channels.get_cloned(9).is_none() && f.given.channels.get_cloned(9).is_none() && f.wake() == std.u64.MAX && ready(mut f).is_empty()
+    assert f.seen.channels.get_cloned(9).is_none() && f.given.channels.get_cloned(9).is_none() && f.wake() == std.u64.MAX && f.pop() is .Some(told) && told.update == .Some(.ChannelTooLong { channel_id: 9 })
 }
 
 test "short messages become whole ones" {

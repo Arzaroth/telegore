@@ -5,8 +5,6 @@ namespace telegore
 const ACCOUNT: i64 = 0
 const SECRET: i64 = -1
 const CONTAINERS: i64 = -2
-/// Not a lane: when to ask about all of the above, whether or not anything seems to be missing.
-const ASK: i64 = -3
 
 const GAP_NS: u64 = 500_000_000
 const SILENCE_NS: u64 = 900_000_000_000
@@ -21,8 +19,13 @@ struct Feed {
     ready: std.VecDeque<Item>
     waiting: Vec<Waiting> = []
     held: Vec<Container> = []
-    /// When to ask Telegram for the rest of a lane.
-    due: std.BTreeMap<i64, u64>
+    /// When a lane has waited long enough for what goes before.
+    gaps: std.BTreeMap<i64, u64>
+    /// When to ask about a channel or, under `ACCOUNT`, about all that is not one. Only an answer ends
+    /// this, whatever else arrives.
+    asks: std.BTreeMap<i64, u64>
+    /// Until when not to ask, after an answer that was of no use.
+    rests: std.BTreeMap<i64, u64>
 }
 
 /// Something for the program, and how far it is once it has it.
@@ -57,12 +60,12 @@ struct Container {
 
 fn Feed.idle() -> Feed { Feed.from(Place.of(telegore.api.updates.State { pts: 0, qts: 0, date: 0, seq: 0, unread_count: 0 })) }
 
-fn Feed.from(place: Place) -> Feed { Feed { seen: place.clone(), given: place.clone(), ready: std.VecDeque.new(), due: std.BTreeMap.new() } }
+fn Feed.from(place: Place) -> Feed { Feed { seen: place.clone(), given: place.clone(), ready: std.VecDeque.new(), gaps: std.BTreeMap.new(), asks: std.BTreeMap.new(), rests: std.BTreeMap.new() } }
 
 /// Takes what Telegram says, asked or not. `now` is the monotonic clock.
 fn Feed.take(mut f: Feed, updates: telegore.api.Updates, now: u64) {
     match updates {
-        .TooLong => f.hurry(ASK, now)
+        .TooLong => f.ask(ACCOUNT, now)
         .UpdateShortSentMessage { .. } => {}
         .UpdateShort { update, .. } => f.apply([update.clone()], now)
         .UpdateShortMessage { out, mentioned, media_unread, silent, id, user_id, message, pts, pts_count, date, fwd_from, via_bot_id, reply_to, entities, ttl_period } => {
@@ -78,37 +81,37 @@ fn Feed.take(mut f: Feed, updates: telegore.api.Updates, now: u64) {
     }
 }
 
+/// Telegram counts the containers for the sake of updates that have no lane. The others go ahead.
 priv fn Feed.open(mut f: Feed, c: Container, now: u64) {
-    if c.start != 0 && c.start.to_i64() > f.seen.seq.to_i64() + 1 {
-        f.held.push(c.clone())
-        f.hurry(CONTAINERS, now + GAP_NS)
+    let laned: Vec<telegore.api.Update> = []
+    let rest: Vec<telegore.api.Update> = []
+    for u in c.updates {
+        if u is .ChannelTooLong { .. } || turn_of(u).is_some() { laned.push(u.clone()) } else { rest.push(u.clone()) }
+    }
+    f.apply(laned, now)
+    if c.start == 0 {
+        f.apply(rest, now)
         return
     }
-    if c.start != 0 && c.start <= f.seen.seq { return }
-    f.apply(c.updates, now)
-    if c.seq == 0 { return }
-    f.count_to(c.seq, c.date)
-    f.open_held(now)
+    f.held.push(Container { updates: rest, start: c.start, seq: c.seq, date: c.date })
+    f.open_held(false, now)
+    if !f.held.is_empty() { f.wait_for(CONTAINERS, now) }
 }
 
-/// Opens the containers whose turn it is, and drops those that came twice.
-priv fn Feed.open_held(mut f: Feed, now: u64) {
-    if f.held.is_empty() {
-        let _ = f.due.remove(CONTAINERS)
-        return
-    }
+/// Opens the containers whose turn it is, or all, and drops those that came twice.
+priv fn Feed.open_held(mut f: Feed, all: bool, now: u64) {
     let held = std.mem.take(mut f.held)
     held.sort_by() { a, b => a.start.cmp(b.start) }
     for c in held {
-        if c.start.to_i64() > f.seen.seq.to_i64() + 1 {
+        if c.start <= f.seen.seq { continue }
+        if !all && c.start.to_i64() > f.seen.seq.to_i64() + 1 {
             f.held.push(c.clone())
             continue
         }
-        if c.start <= f.seen.seq { continue }
         f.apply(c.updates, now)
         f.count_to(c.seq, c.date)
     }
-    if f.held.is_empty() { let _ = f.due.remove(CONTAINERS) }
+    if f.held.is_empty() { let _ = f.gaps.remove(CONTAINERS) }
 }
 
 priv fn Feed.count_to(mut f: Feed, seq: i32, date: i32) {
@@ -137,7 +140,7 @@ priv fn Feed.apply(mut f: Feed, updates: Vec<telegore.api.Update>, now: u64) {
 /// the program otherwise.
 priv fn Feed.skip(mut f: Feed, channel: i64, pts: Option<i32>, update: telegore.api.Update, now: u64) {
     if f.seen.channels.contains(channel) {
-        f.hurry(channel, now)
+        f.ask(channel, now)
     } else if pts is .Some(at) {
         f.reach(channel, at, .Some(update.clone()))
     } else {
@@ -151,6 +154,7 @@ priv fn Waiting.before(w: Waiting) -> i64 { w.at.to_i64() - w.count.to_i64() }
 /// dropped.
 fn Feed.accept(mut f: Feed, w: Waiting, now: u64) {
     let .Some(here) = f.reached(w.lane) else {
+        f.given.channels.insert(w.lane, w.before().to_i32())
         f.reach(w.lane, w.at, w.update)
         return
     }
@@ -161,7 +165,7 @@ fn Feed.accept(mut f: Feed, w: Waiting, now: u64) {
         return
     }
     f.waiting.push(w.clone())
-    f.hurry(w.lane, now + GAP_NS)
+    f.wait_for(w.lane, now)
 }
 
 /// How far a lane is. Nothing for a channel that was never seen.
@@ -177,17 +181,22 @@ priv fn Feed.reach(mut f: Feed, lane: i64, at: i32, update: Option<telegore.api.
     f.put(Item { update: update.clone(), mark })
 }
 
-/// Lets in what waited for its turn.
-priv fn Feed.let_in(mut f: Feed, lane: i64) {
+/// What waits in a lane, in order. The others stay.
+priv fn Feed.waiting_in(mut f: Feed, lane: i64) -> Vec<Waiting> {
     let mine: Vec<Waiting> = []
     let others: Vec<Waiting> = []
     for w in std.mem.take(mut f.waiting) {
         if w.lane == lane { mine.push(w.clone()) } else { others.push(w.clone()) }
     }
-    mine.sort_by() { a, b => a.before().cmp(b.before()) }
     f.waiting = others
+    mine.sort_by() { a, b => a.before().cmp(b.before()) }
+    mine
+}
+
+/// Lets in what waited for its turn.
+priv fn Feed.let_in(mut f: Feed, lane: i64) {
     let waits = false
-    for w in mine {
+    for w in f.waiting_in(lane) {
         let here = (f.reached(lane) ?? w.at).to_i64()
         if w.before() > here {
             f.waiting.push(w.clone())
@@ -196,96 +205,139 @@ priv fn Feed.let_in(mut f: Feed, lane: i64) {
             f.reach(lane, w.at, w.update)
         }
     }
-    if !waits { let _ = f.due.remove(lane) }
+    if !waits { let _ = f.gaps.remove(lane) }
 }
 
 /// Stops waiting for what goes before, in one lane.
 fn Feed.give_in(mut f: Feed, lane: i64) {
-    let _ = f.due.remove(lane)
-    let mine: Vec<Waiting> = []
-    let others: Vec<Waiting> = []
-    for w in std.mem.take(mut f.waiting) {
-        if w.lane == lane { mine.push(w.clone()) } else { others.push(w.clone()) }
+    let _ = f.gaps.remove(lane)
+    let _ = f.asks.remove(lane)
+    for w in f.waiting_in(lane) {
+        if f.reached(lane) is .Some(here) && (w.at < here || (w.at == here && w.count > 0)) { continue }
+        f.reach(lane, w.at, w.update)
     }
-    f.waiting = others
-    mine.sort_by() { a, b => a.before().cmp(b.before()) }
-    for w in mine { f.reach(lane, w.at, w.update) }
 }
 
 fn Feed.forget(mut f: Feed, channel: i64) {
-    f.waiting = f.waiting.filter { w => w.lane != channel }
-    let _ = f.due.remove(channel)
+    let _ = f.waiting_in(channel)
+    f.answered(channel)
     let _ = f.seen.channels.remove(channel)
     let _ = f.given.channels.remove(channel)
 }
 
-fn Feed.hurry(mut f: Feed, lane: i64, when: u64) {
-    if f.due.get_cloned(lane) is .Some(sooner) && sooner <= when { return }
-    f.due.insert(lane, when)
+/// Starts a channel over, and tells the program that it missed something there.
+fn Feed.lose(mut f: Feed, channel: i64) {
+    f.forget(channel)
+    f.put(Item { update: .Some(.ChannelTooLong { channel_id: channel }) })
 }
 
-/// Asks again later, after Telegram could not answer.
-fn Feed.postpone(mut f: Feed, lane: i64, now: u64) {
-    for l in lanes_with(lane) { let _ = f.due.remove(l) }
-    f.due.insert(if lane <= ACCOUNT { ASK } else { lane }, now + RETRY_NS)
+priv fn Feed.wait_for(mut f: Feed, lane: i64, now: u64) {
+    if !f.gaps.contains(lane) { f.gaps.insert(lane, now + GAP_NS) }
 }
 
-/// Those below the channels are asked for together.
-priv fn lanes_with(lane: i64) -> Vec<i64> { if lane <= ACCOUNT { [ACCOUNT, SECRET, CONTAINERS, ASK] } else { [lane] } }
+/// Asks about a channel or the account at `when`, or sooner if that was the plan.
+fn Feed.ask(mut f: Feed, about: i64, when: u64) {
+    if f.asks.get_cloned(about) is .Some(sooner) && sooner <= when { return }
+    f.asks.insert(about, when)
+}
 
-/// A lane to ask Telegram about now.
+/// Asks again later, after an answer that was of no use.
+fn Feed.postpone(mut f: Feed, about: i64, now: u64) {
+    f.answered(about)
+    f.asks.insert(about, now + RETRY_NS)
+    f.rests.insert(about, now + RETRY_NS)
+}
+
+priv fn Feed.answered(mut f: Feed, about: i64) {
+    let _ = f.asks.remove(about)
+    let _ = f.rests.remove(about)
+    let _ = f.gaps.remove(about)
+    if about == ACCOUNT {
+        let _ = f.gaps.remove(SECRET)
+        let _ = f.gaps.remove(CONTAINERS)
+    }
+}
+
+/// When to ask about what, the account first.
+priv fn Feed.plan(f: Feed) -> Vec<(i64, u64)> {
+    let out: Vec<(i64, u64)> = []
+    let all = f.gaps.entries_cloned()
+    for ask in f.asks.entries_cloned() { all.push(ask) }
+    for (lane, when) in all {
+        let about = if lane < ACCOUNT { ACCOUNT } else { lane }
+        out.push((about, std.num.max(when, f.rests.get_cloned(about) ?? 0)))
+    }
+    out.sort_by() { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// What to ask Telegram about now.
 fn Feed.ripe(f: Feed, now: u64) -> Option<i64> {
-    let found: Option<i64> = .None
-    f.due.for_each() { lane, when => if when <= now && found.is_none() { found = .Some(if lane < ACCOUNT { ACCOUNT } else { lane }) } }
-    found
+    for (about, when) in f.plan() {
+        if when <= now { return .Some(about) }
+    }
+    .None
 }
 
-/// When the next lane is ripe.
+/// When there is next something to ask.
 fn Feed.wake(f: Feed) -> u64 {
     let first = std.u64.MAX
-    f.due.for_each() { lane, when => if when < first { first = when } }
+    for (_, when) in f.plan() { first = std.num.min(first, when) }
     first
+}
+
+/// How far the program is, and which channels still have something it did not get.
+fn Feed.place(f: Feed) -> Place {
+    let behind: std.BTreeMap<i64, ()> = std.BTreeMap.new()
+    for (about, _) in f.plan() {
+        if about > ACCOUNT { behind.insert(about, ()) }
+    }
+    for i in 0..f.ready.len() {
+        if f.ready.get(i) is .Some(item) && item.mark is .Lane { lane, .. } && lane > ACCOUNT { behind.insert(lane, ()) }
+    }
+    let out = f.given.clone()
+    out.behind = behind.keys_cloned()
+    out
 }
 
 /// Takes what Telegram says was missing in the account.
 fn Feed.fill(mut f: Feed, difference: telegore.api.updates.Difference, now: u64) {
-    for lane in lanes_with(ACCOUNT) { let _ = f.due.remove(lane) }
+    f.answered(ACCOUNT)
     match difference {
         .Empty { date, seq } => {
             f.count_to(seq, date)
             f.give_in(ACCOUNT)
             f.give_in(SECRET)
-            for c in std.mem.take(mut f.held) {
-                f.apply(c.updates, now)
-                if c.seq > f.seen.seq { f.count_to(c.seq, c.date) }
-            }
+            f.open_held(true, now)
         }
         .TooLong { pts } => {
+            let stuck = pts == f.seen.pts
             f.seen.pts = pts
             f.put(Item { lost: true, mark: .Lane { lane: ACCOUNT, at: pts } })
-            f.hurry(ASK, now)
+            if stuck { f.postpone(ACCOUNT, now) } else { f.ask(ACCOUNT, now) }
         }
         .Difference { new_messages, new_encrypted_messages, other_updates, state, .. } => {
             f.arrive(new_messages, new_encrypted_messages, other_updates, state, now)
             f.catch_on(now)
         }
-        .Slice { new_messages, new_encrypted_messages, other_updates, intermediate_state, .. } => {
-            f.arrive(new_messages, new_encrypted_messages, other_updates, intermediate_state, now)
-            f.hurry(ASK, now)
+        .Slice { new_messages, new_encrypted_messages, other_updates, intermediate_state: next, .. } => {
+            let stuck = next.pts == f.seen.pts && next.qts == f.seen.qts && next.date == f.seen.date && next.seq == f.seen.seq
+            f.arrive(new_messages, new_encrypted_messages, other_updates, next, now)
+            if stuck { f.postpone(ACCOUNT, now) } else { f.ask(ACCOUNT, now) }
         }
     }
-    f.hurry(ASK, now + SILENCE_NS)
+    f.ask(ACCOUNT, now + SILENCE_NS)
 }
 
 /// Goes on with what waited while Telegram was asked.
 priv fn Feed.catch_on(mut f: Feed, now: u64) {
     f.let_in(ACCOUNT)
     f.let_in(SECRET)
-    f.open_held(now)
+    f.open_held(false, now)
     for w in f.waiting.clone() {
-        if w.lane <= ACCOUNT { f.hurry(w.lane, now + GAP_NS) }
+        if w.lane <= ACCOUNT { f.wait_for(w.lane, now) }
     }
-    if !f.held.is_empty() { f.hurry(CONTAINERS, now + GAP_NS) }
+    if !f.held.is_empty() { f.wait_for(CONTAINERS, now) }
 }
 
 priv fn Feed.arrive(mut f: Feed, messages: Vec<telegore.api.Message>, secrets: Vec<telegore.api.EncryptedMessage>, others: Vec<telegore.api.Update>, state: telegore.api.updates.State, now: u64) {
@@ -304,19 +356,21 @@ priv fn Feed.arrive(mut f: Feed, messages: Vec<telegore.api.Message>, secrets: V
 
 /// Takes what Telegram says was missing in a channel.
 fn Feed.fill_channel(mut f: Feed, channel: i64, difference: telegore.api.updates.ChannelDifference, now: u64) {
-    let _ = f.due.remove(channel)
-    match difference {
-        .Empty { pts, .. } => {
-            f.reach(channel, pts, .None)
-            f.give_in(channel)
+    f.answered(channel)
+    let before = f.reached(channel)
+    let final = match difference {
+        .Empty { final, pts, .. } => {
+            if before is .Some(here) && pts <= here {} else { f.reach(channel, pts, .None) }
+            if final { f.give_in(channel) }
+            final
         }
-        .TooLong { dialog, .. } => {
+        .TooLong { final, dialog, .. } => {
             let .Dialog { pts: .Some(pts), .. } = dialog else {
-                f.forget(channel)
+                f.lose(channel)
                 return
             }
             f.reach(channel, pts, .Some(.ChannelTooLong { channel_id: channel, pts: .Some(pts) }))
-            f.let_in(channel)
+            final
         }
         .ChannelDifference { final, pts, new_messages, other_updates, .. } => {
             let mine: Vec<telegore.api.Update> = []
@@ -325,12 +379,16 @@ fn Feed.fill_channel(mut f: Feed, channel: i64, difference: telegore.api.updates
             let mark = Mark.Lane { lane: channel, at: pts }
             f.seen.advance(mark)
             f.put_all(mine, mark)
-            f.let_in(channel)
-            if !final { f.hurry(channel, now) }
+            final
         }
     }
+    f.let_in(channel)
+    if !final {
+        if before == f.reached(channel) { f.postpone(channel, now) } else { f.ask(channel, now) }
+        return
+    }
     for w in f.waiting.clone() {
-        if w.lane == channel { f.hurry(channel, now + GAP_NS) }
+        if w.lane == channel { f.wait_for(channel, now) }
     }
 }
 

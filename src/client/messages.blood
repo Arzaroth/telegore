@@ -140,11 +140,19 @@ pub fn Client.unpin(mut c: Client, chat: telegore.api.InputPeer, id: i32) needs 
 }
 
 pub fn Client.unpin_all(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
+    let before: Option<telegore.api.messages.AffectedHistory> = .None
     loop {
         let done = c.call(telegore.api.messages.UnpinAllMessages { peer: chat.clone() })?
-        c.passed(chat, done.pts, done.pts_count, .None)
-        if done.offset <= 0 { return }
+        if !c.goes_on(chat, before, done)? { return }
+        before = .Some(done)
     }
+}
+
+/// Counts one step of a long change, and says whether another is needed.
+fn Client.goes_on(mut c: Client, chat: telegore.api.InputPeer, before: Option<telegore.api.messages.AffectedHistory>, done: telegore.api.messages.AffectedHistory) -> bool needs { std.sys.Clock } fails { Error } {
+    c.passed(chat, done.pts, done.pts_count, .None)
+    if done.offset > 0 && before == .Some(done.clone()) { fail .Unsupported { what: "a change that Telegram does not finish" } }
+    done.offset > 0
 }
 
 /// Marks everything up to a message as read.

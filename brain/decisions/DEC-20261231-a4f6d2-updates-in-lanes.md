@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** `Client.next` is the only way to hear updates. A part without a network counts each lane, drops repeats, holds what comes early for half a second and says which lane to ask Telegram about. Replies to the client's own calls are counted too. The place given to the program is what it took, not what arrived. What Telegram dropped is an error said once.
+**What** `Client.next` is the only way to hear updates. A part without a network counts each lane, drops repeats, holds what comes early for half a second and says which lane to ask Telegram about. Replies to the client's own calls are counted too. The place given to the program is what it took, not what arrived. Only an answer from Telegram ends a question to it, and one that leads nowhere is asked again after five seconds. What Telegram dropped is an error said once.
 
 **Why** Telegram promises neither order nor delivery, and tells the results of a call only in its reply. A program that saves its place too early would lose updates, and one that is not told about a loss would trust an incomplete history. Without a network the order can be tested with every kind of gap.
 

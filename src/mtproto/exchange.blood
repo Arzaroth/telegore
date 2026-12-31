@@ -66,6 +66,9 @@ pub fn Exchange.outgoing(mut x: Exchange) -> Option<std.bytes.Bytes> { x.packets
 /// Something the server said unasked, still serialized.
 pub fn Exchange.update(mut x: Exchange) -> Option<Vec<u8>> { x.updates.pop_front() }
 
+/// Forgets what the server said unasked.
+pub fn Exchange.hush(mut x: Exchange) { x.updates.clear() }
+
 /// Whether something said unasked may have been lost since the last time this was asked.
 pub fn Exchange.was_interrupted(mut x: Exchange) -> bool { std.mem.replace(mut x.interrupted, false) }
 
@@ -101,6 +104,7 @@ pub fn Exchange.reconnected(mut x: Exchange) needs { std.sys.Random } fails { st
 /// Goes on under another key, with another server. Only for an exchange without unanswered calls:
 /// one that was carried out here would be carried out again there.
 pub fn Exchange.moved(mut x: Exchange, session: Session) {
+    x.hush()
     x.packets.clear()
     x.introduced = false
     x.session = session.clone()
