@@ -109,9 +109,11 @@ test "a peer that stops reading cannot stall a pong past the receive deadline" {
             link.ws.input.push_bytes(block.view_of()[..125])
         }
         let start = std.sys.Clock.now()
-        let stopped = try link.receive(start + 50_000_000)
-        assert std.sys.Clock.now() - start < 2_000_000_000
-        assert stopped.is_err()
+        let deadline = start + 50_000_000
+        let stopped = try link.receive(deadline)
+        let end = std.sys.Clock.now()
+        assert stopped.err() is .Some(.Closed)
+        assert end >= deadline && end - start < 2_000_000_000
         assert (try link.receive(0)).err() is .Some(.Closed)
     }
 }

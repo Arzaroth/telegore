@@ -174,12 +174,14 @@ test "WebSocket fragments and ping frames carry a continuous obfuscated MTProto 
         let result = try visit_web(address)
         let seen = std.sys.Thread.join(move thread)
         assert result.is_ok()
-        assert seen.len() >= 100
-        let request = std.text.from_utf8_slice(seen.view_of()[..seen.len() - 100])?
+        let body: u64 = 4
+        while body <= seen.len() && seen.view_of()[body - 4..body] != [13u8, 10, 13, 10] { body += 1 }
+        assert body <= seen.len()
+        let request = std.text.from_utf8_slice(seen.view_of()[..body])?
         assert request.contains("\r\nSec-WebSocket-Version: 13\r\n")
         assert request.contains("\r\nSec-WebSocket-Key: AwECAwQFBgcICQoLDA0ODw==\r\n")
         assert request.contains("\r\nConnection: Upgrade\r\n")
         assert request.contains("\r\nUpgrade: websocket\r\n")
-        assert std.enc.hex_32(std.crypto.sha256(seen.view_of()[seen.len() - 100..])) == "291ca374a1e68d7ac8e02b6a7fdf1379f8465e3c5f3183d5343375e753d33579"
+        assert std.enc.hex_32(std.crypto.sha256(seen.view_of()[body..])) == "291ca374a1e68d7ac8e02b6a7fdf1379f8465e3c5f3183d5343375e753d33579"
     }
 }
