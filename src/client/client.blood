@@ -88,7 +88,7 @@ fn Client.connect_to(options: Options, dc: i32, testing: bool, trusted: Vec<tele
     let now = std.sys.Clock.wall()
     let agreed = match identity {
         .Some(i) => telegore.mtproto.Agreed { key: i.key.clone(), salt: i.salt, server_time: (now.ns / NS_PER_SECOND.to_i64()).to_i32() }
-        .None => shake_hands(mut link, dc, testing, trusted, options, false)?
+        .None => shake_hands(mut link, dc, testing, trusted, options, false, FOREVER)?
     }
     let (session, renew_at) = start_session(mut link, dc, testing, trusted, options, agreed, now)?
     Client {
@@ -127,7 +127,7 @@ pub fn Client.call<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> R fro
 pub fn Client.start<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> Ticket<C> from {} needs { Network } fails { Error } {
     let body = std.bytes.Bytes.new()
     method.write(mut body)
-    let _ = c.renew_if_due()?
+    let _ = c.renew_if_due(FOREVER)?
     let number = c.exchange.call(std.sys.Clock.wall(), body.into_vec()) catch { _ => fail .NoRandomness }
     c.flush()?
     Ticket { number }
@@ -157,7 +157,7 @@ fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails {
 
 /// Sends what is due and takes in one packet, if one comes before `deadline`.
 fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error } {
-    if c.renew_if_due()? { return }
+    if c.retire_if_due() || c.renew_if_due(deadline)? { return }
     let wall = std.sys.Clock.wall()
     let until = std.num.min(deadline, c.renew_at)
     if (c.exchange.wake(wall) catch { _ => fail .NoRandomness }) is .Some(next) {
@@ -192,7 +192,7 @@ fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error 
 }
 
 priv fn Client.flush(mut c: Client) needs { Network } fails { Error } {
-    if c.renew_if_due()? { return }
+    if c.retire_if_due() || c.renew_at == 0 { return }
     while c.exchange.outgoing() is .Some(packet) {
         c.link.send(packet) catch {
             cause => {
@@ -203,12 +203,10 @@ priv fn Client.flush(mut c: Client) needs { Network } fails { Error } {
     }
 }
 
-/// Replaces a broken link and sends the unanswered calls again. A server that names a transport
-/// error means it, so that is not retried.
+/// Reconnects under the same key unless the server has forgotten it.
 priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { Network } fails { Error } {
     if c.options.temporary_keys && cause is .Transport { code: 404 } {
-        c.renew_at = 0
-        let _ = c.renew_if_due()?
+        c.retire()
         return
     }
     if cause is .Transport { .. } { fail .Link { cause: cause.clone() } }
@@ -237,7 +235,7 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
     let testing = c.identity.testing
     let fresh = open(c.options, dc, testing)?
     errdefer telegore.net.Link.close(move fresh)
-    let agreed = shake_hands(mut fresh, dc, testing, c.trusted, c.options, false)?
+    let agreed = shake_hands(mut fresh, dc, testing, c.trusted, c.options, false, FOREVER)?
     let now = std.sys.Clock.wall()
     let (session, renew_at) = start_session(mut fresh, dc, testing, c.trusted, c.options, agreed, now)?
     c.renew_at = renew_at
@@ -250,19 +248,26 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
 }
 
 fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
+    open_until(o, dc, testing, FOREVER)?
+}
+
+fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net.Link needs { Network } fails { Error } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TimedOut }
+    let budget = deadline - now
     if o.transport is .MtProxy { address, secret } {
         let offset: i32 = if testing { 10_000 } else { 0 }
         if dc < 1 || dc >= 10_000 { fail .NoSuchCentre { dc } }
-        return telegore.net.Link.proxy(address, secret, dc + offset) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.proxy_for(address, secret, dc + offset, budget) catch { cause => fail .Link { cause } }
     }
     let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
     if o.transport is .WebSocket {
-        return telegore.net.Link.websocket(address) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.websocket_until(address, deadline) catch { cause => fail .Link { cause } }
     }
     if o.transport is .Obfuscated {
-        return telegore.net.Link.obfuscated(address) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.disguised(address, [], 0, false, budget) catch { cause => fail .Link { cause } }
     }
-    telegore.net.Link.open(address) catch { cause => fail .Link { cause } }
+    telegore.net.Link.open_for(address, budget) catch { cause => fail .Link { cause } }
 }
 
 priv fn Options.find(o: Options, dc: i32, testing: bool) -> Option<std.sys.SocketAddr> {
@@ -301,34 +306,35 @@ impl telegore.tl.Call<()> for Nothing {
     fn read_reply(mut wire: telegore.tl.Reader) -> () fails { telegore.tl.Bad } {}
 }
 
-fn shake_hands(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, temporary: bool) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
+fn shake_hands(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, temporary: bool, deadline: u64) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
     for attempt in 1..HANDSHAKES {
-        return agree(mut link, dc, testing, trusted, o, temporary) catch {
+        return agree(mut link, dc, testing, trusted, o, temporary, deadline) catch {
             Error.Handshake { cause: .Retry } => continue
             e => fail e
         }
     }
-    agree(mut link, dc, testing, trusted, o, temporary)?
+    agree(mut link, dc, testing, trusted, o, temporary, deadline)?
 }
 
-priv fn agree(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, temporary: bool) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
+priv fn agree(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, temporary: bool, deadline: u64) -> telegore.mtproto.Agreed needs { Network } fails { Error } {
     let asked = telegore.mtproto.request_pq() catch { cause => fail .Handshake { cause } }
     let named = if testing { dc + 10_000 } else { dc }
-    let offer = ask(mut link, asked.request, o)?
+    let offer = ask(mut link, asked.request, o, deadline)?
     let requested = if temporary {
         asked.request_temporary(offer, trusted, named, KEY_LIFETIME) catch { cause => fail .Handshake { cause } }
     } else {
         asked.request_dh(offer, trusted, named) catch { cause => fail .Handshake { cause } }
     }
-    let numbers = ask(mut link, requested.request, o)?
+    let numbers = ask(mut link, requested.request, o, deadline)?
     let proposed = requested.propose_key(numbers) catch { cause => fail .Handshake { cause } }
-    let verdict = ask(mut link, proposed.request, o)?
+    let verdict = ask(mut link, proposed.request, o, deadline)?
     proposed.finish(verdict) catch { cause => fail .Handshake { cause } }
 }
 
-priv fn ask(mut link: telegore.net.Link, request: Vec<u8>, o: Options) -> Vec<u8> needs { Network } fails { Error } {
+priv fn ask(mut link: telegore.net.Link, request: Vec<u8>, o: Options, until: u64) -> Vec<u8> needs { Network } fails { Error } {
+    if std.sys.Clock.now() >= until { fail .TimedOut }
     link.send(telegore.mtproto.plain(std.sys.Clock.wall(), request)) catch { cause => fail .Link { cause } }
-    let deadline = std.sys.Clock.now() + o.timeout_seconds * NS_PER_SECOND
+    let deadline = std.num.min(until, std.sys.Clock.now() + o.timeout_seconds * NS_PER_SECOND)
     let .Some(packet) = link.receive(deadline) catch { cause => fail .Link { cause } } else { fail .TimedOut }
     telegore.mtproto.open_plain(packet) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
 }

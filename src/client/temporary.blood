@@ -3,16 +3,29 @@ namespace telegore
 const KEY_LIFETIME: i32 = 86_400
 
 fn start_session(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, agreed: telegore.mtproto.Agreed, now: std.time.Timestamp) -> (telegore.mtproto.Session, u64) needs { Network } fails { Error } {
-    if o.temporary_keys { return temporary_session(mut link, dc, testing, trusted, o, agreed.key)? }
+    if o.temporary_keys { return temporary_session(mut link, dc, testing, trusted, o, agreed.key, FOREVER)? }
     let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
     (session, FOREVER)
 }
 
-fn Client.renew_if_due(mut c: Client) -> bool needs { Network } fails { Error } {
-    if !c.options.temporary_keys || std.sys.Clock.now() < c.renew_at { return false }
-    let fresh = open(c.options, c.identity.dc, c.identity.testing)?
+fn Client.retire(mut c: Client) {
+    c.exchange.expire()
+    c.renew_at = 0
+}
+
+fn Client.retire_if_due(mut c: Client) -> bool needs { std.sys.Clock } {
+    if !c.options.temporary_keys || c.renew_at == 0 || std.sys.Clock.now() < c.renew_at { return false }
+    c.retire()
+    true
+}
+
+fn Client.renew_if_due(mut c: Client, deadline: u64) -> bool needs { Network } fails { Error } {
+    let _ = c.retire_if_due()
+    if c.renew_at != 0 { return false }
+    let until = std.num.min(deadline, std.sys.Clock.now() + c.options.timeout_seconds * NS_PER_SECOND)
+    let fresh = open_until(c.options, c.identity.dc, c.identity.testing, until)?
     errdefer telegore.net.Link.close(move fresh)
-    let (session, renew_at) = temporary_session(mut fresh, c.identity.dc, c.identity.testing, c.trusted, c.options, c.identity.key)?
+    let (session, renew_at) = temporary_session(mut fresh, c.identity.dc, c.identity.testing, c.trusted, c.options, c.identity.key, until)?
     c.exchange.rotated(session)
     c.renew_at = renew_at
     c.heard = std.sys.Clock.now()
@@ -22,14 +35,14 @@ fn Client.renew_if_due(mut c: Client) -> bool needs { Network } fails { Error } 
     true
 }
 
-priv fn temporary_session(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, permanent: telegore.mtproto.AuthKey) -> (telegore.mtproto.Session, u64) needs { Network } fails { Error } {
+priv fn temporary_session(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, permanent: telegore.mtproto.AuthKey, until: u64) -> (telegore.mtproto.Session, u64) needs { Network } fails { Error } {
     let start = std.sys.Clock.now()
-    let temp = shake_hands(mut link, dc, testing, trusted, o, true)?
+    let temp = shake_hands(mut link, dc, testing, trusted, o, true, until)?
     let expires = temp.server_time.to_i64() + KEY_LIFETIME.to_i64()
     if expires > 2_147_483_647 || temp.server_time <= 0 || temp.key.id == permanent.id { fail .BindingFailed }
     let session = telegore.mtproto.Session.new(temp, std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
     let renew_at = start + (KEY_LIFETIME.to_u64() - 60) * NS_PER_SECOND
-    let deadline = std.num.min(renew_at, std.sys.Clock.now() + o.timeout_seconds * NS_PER_SECOND)
+    let deadline = std.num.min(std.num.min(renew_at, until), std.sys.Clock.now() + o.timeout_seconds * NS_PER_SECOND)
     bind_key(mut link, mut session, permanent, expires.to_i32(), deadline)?
     (session, renew_at)
 }
@@ -37,6 +50,7 @@ priv fn temporary_session(mut link: telegore.net.Link, dc: i32, testing: bool, t
 priv fn bind_key(mut link: telegore.net.Link, mut session: telegore.mtproto.Session, permanent: telegore.mtproto.AuthKey, expires: i32, deadline: u64) needs { Network } fails { Error } {
     let retried = false
     for _ in 0..HANDSHAKES {
+        if std.sys.Clock.now() >= deadline { fail .TimedOut }
         let sent = session.bind_temporary(std.sys.Clock.wall(), permanent, expires) catch { _ => fail .NoRandomness }
         link.send(sent.packet) catch { cause => fail .Link { cause } }
         let resend = false

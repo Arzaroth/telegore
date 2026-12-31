@@ -117,12 +117,18 @@ pub fn Exchange.moved(mut x: Exchange, session: Session) {
 
 /// A different key has a different replay cache. Only postponed calls are safe to send again.
 pub fn Exchange.rotated(mut x: Exchange, session: Session) {
-    for (_, c) in x.sent.entries_cloned() { x.outcomes.insert(c.number, .KeyExpired) }
+    x.expire()
+    x.interrupted = true
+    x.session = session.clone()
+}
+
+fn Exchange.expire(mut x: Exchange) {
+    let numbers: Vec<u64> = []
+    x.sent.for_each() { _, c => numbers.push(c.number) }
+    for number in numbers { x.outcomes.insert(number, .KeyExpired) }
     x.sent.clear()
     x.packets.clear()
     x.introduced = false
-    x.interrupted = true
-    x.session = session.clone()
 }
 
 /// Sends the postponed calls that are due. Returns when the next one is.
