@@ -41,18 +41,59 @@ These and other supported envelopes
 give the authenticated inner bytes for the application to interpret using the
 [secret chat schema](https://core.telegram.org/schema/end-to-end).
 
-An acknowledgement of an unsent message closes the session even across a gap.
-A gap gives the first and last missing wire sequence numbers. Hold the packet
-and try it again after the missing ones. A parity violation or impossible
-acknowledgement closes the local session. Discard it on Telegram as well.
-A discarded chat update ends the local chat. Release its state with
-`Chat.close(move chat)`. The cloud identity cannot restore this state.
+## Service actions
+
+Use `chat.service(.Read { ids: [random_id] })` to prepare a read receipt.
+The other actions are `Delete`, `Screenshot`, `FlushHistory`, `SetTtl`,
+`Typing` and `Noop`. The identifiers are the random ids inside the
+authenticated messages. Each list can have up to 4,096 ids. Send the
+resulting call like text. An incoming `Service` gives the random id and
+the typed action. Apply these actions in order. The application tracks the
+default lifetime, passes it to `text`, starts timers and erases expired
+or deleted content, including saved calls and copies already queued for retry.
+
+When deleting outgoing text, prepare the deletion even if the original is
+still outstanding. A deletion or history flush removes the corresponding
+text packets from the replay cache. On a subsequent request for one of
+these positions, the chat sends a deletion using the original id and
+counters. Keep the new deletion call too, in case the peer got the original.
+
+## Recover missing messages
+
+For every received packet, including a `Gap`, follow these steps.
+
+1. Repeatedly call `chat.next_resend()` until it gives `None`. Send the
+   call from each `Text` or `Service` replay through `client.call`.
+   Keep that exact call until it succeeds. This works even if both peers
+   detect gaps. An incoming `Resend` event is informational. The chat
+   has already scheduled the requested calls.
+2. Process the received item, if any. Then call `chat.next_buffered()`
+   until it gives `None`, processing each item in order.
+3. Call `chat.request_missing()`. Send and retain the returned service
+   call, if any, using the same retry rules. It requests a missing range
+   only once. A duplicate or another packet beyond the same hole does
+   not need a second request.
+
+A `Gap` reports the first and last missing wire sequence numbers. The chat
+holds the later messages in memory, up to 32 messages and up to 128
+positions ahead. The history covers the newest 128 unacknowledged calls,
+up to 8 MiB of packet data. If a new call would evict a requested replay,
+`ReplayPending` asks the application to drain replays and try again.
+
+`GapLimit`, `CannotResend` and `WrongSequence` close the local chat.
+These cover an excessive gap, a request the history cannot satisfy,
+wrong parity and impossible acknowledgements. Discard the chat on
+Telegram as well. A discarded chat update ends the local chat. Release
+its state with `Chat.close(move chat)`. The cloud identity cannot restore
+this state.
 
 ## Sources
 
 - [Decision](../decisions/DEC-20261231-4e96ca-secret-chats.md)
 - [Client operations](../../src/client/secret.blood)
 - [Agreement](../../src/secret/agreement.blood)
+- [Service actions](../../src/secret/actions.blood)
+- [Gap recovery](../../src/secret/recovery.blood)
 - [Message order](../../src/secret/messages.blood)
 - [Optional fields](../../src/secret/fields.blood)
 - [Packet protection](../../src/secret/packet.blood)

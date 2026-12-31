@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Secret chats exchange typed service actions, buffer missing sequences and
+  prepare replay calls. After every received packet, drain requested replays
+  and buffered messages, then request any remaining gap.
+
 - Experimental secret chats can request, accept and verify a peer, prepare
   encrypted text and layer announcements, and receive ordered messages.
   `Error.Secret` reports protocol problems. Key rotation is still pending.

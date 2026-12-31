@@ -138,7 +138,8 @@ from the old one.
 ## Secret chats on the development branch
 
 The client can request or accept a chat and exchange encrypted text with a
-modern peer. Have both people compare `Chat.verification()` over a separate
+modern peer. [Service actions and gap recovery](brain/features/secret-chats.md)
+work while the chat is in memory. Have both people compare `Chat.verification()` over a separate
 trusted channel before sending anything sensitive. The short fingerprint sent
 through Telegram only checks for mistakes.
 

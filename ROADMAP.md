@@ -78,7 +78,8 @@ yardstick for complete.
 
 - [x] [Explicit key agreement and verification](brain/decisions/DEC-20261231-4e96ca-secret-chats.md).
 - [x] MTProto 2.0 text packets, layer announcements and sequence checks.
-- [ ] Service actions, re-keying and gap recovery.
+- [x] [Service actions and in-memory gap recovery](brain/decisions/DEC-20261231-5ce8ec-secret-actions.md).
+- [ ] Re-keying for forward secrecy.
 - [ ] Save and restore chat state and outstanding messages.
 - [ ] Encrypted attachments.
 
