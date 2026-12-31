@@ -11,7 +11,7 @@ priv fn kinds(t: Text) -> str {
 test "Markdown says what is bold, and Telegram counts in UTF-16" {
     let t = from_markdown("*b* 🩸 _i_ __u__ ~s~ ||p|| `c*` **B**")?
     assert t.text == "b 🩸 i u s p c* B"
-    assert t.entities == [.Bold { offset: 0, length: 1 }, .Italic { offset: 5, length: 1 }, .Underline { offset: 7, length: 1 }, .Strike { offset: 9, length: 1 }, .Spoiler { offset: 11, length: 1 }, .Code { offset: 13, length: 2 }, .Bold { offset: 16, length: 1 }]
+    assert t.entities == [.Bold { offset: 0, length: 1 }, .Italic { offset: 5, length: 1 }, .Underline { offset: 7, length: 1 }, .Strike { offset: 9, length: 1 }, .Spoiler { offset: 11, length: 1 }, .Code { offset: 13, length: 2 }]
 }
 
 test "Markdown has links, people, emoji, blocks and quotes" {
@@ -19,7 +19,7 @@ test "Markdown has links, people, emoji, blocks and quotes" {
     assert t.text == "a b me 👍\nx_y\n\none\ntwo\nend [no](link] ["
     assert kinds(t) == "Style.Link { url: http://x/)y } 0+3\nStyle.Bold 2+1\nStyle.User { id: 7 } 4+2\nStyle.Emoji { id: 8 } 7+2\nStyle.Pre { language: c } 10+4\nStyle.Quote { collapsed: false } 15+7\n"
     assert from_markdown("```one line```")?.entities == [.Pre { offset: 0, length: 8, language: "" }]
-    assert from_markdown("\\*a\\\\ \\q")? == plain("*a\\ \\q")
+    assert from_markdown("\\*a\\\\ \\q")? == plain("*a\\ q")
 }
 
 test "markup that does not end is an error that says where" {
@@ -97,4 +97,50 @@ priv fn on_whole_characters(t: Text) -> Text {
         if style_of(e) is .Some((_, offset, length)) && !(ends.contains(offset) && ends.contains(offset + length)) { return plain(t.text) }
     }
     t.clone()
+}
+
+test "styles that touch, or cover the same, stay apart" {
+    for html in [
+        "<b>a</b><b>b</b>", "<i>a</i><i>b</i>", "<i><u>a</u></i>", "<u><i>a</i></u><i>b</i>", "<u>a</u><i>b</i>", "<tg-spoiler>a</tg-spoiler><tg-spoiler>b</tg-spoiler>", "a_<i>b</i>\\<i>c</i>"
+        "<blockquote><b>x</b></blockquote>", "<b><blockquote>x</blockquote></b>", "<blockquote expandable>a\n<tg-spoiler>b</tg-spoiler></blockquote>\nc", "<blockquote>a</blockquote>\n<blockquote expandable>b</blockquote>\n<b>c</b>", "<blockquote>a<tg-spoiler>\nb</tg-spoiler>\nc</blockquote>"
+    ] {
+        let t = from_html(html)?
+        assert from_markdown(to_markdown(t))? == t
+    }
+}
+
+test "a quote takes whole lines, and is hidden when it ends in two bars" {
+    assert from_markdown(">a\n**>b\n>c||\nd")? == from_html("<blockquote>a</blockquote>\n<blockquote expandable>b\nc</blockquote>\nd")?
+    let crossing = Text { text: "a\nb\nc\n", entities: [.Bold { offset: 0, length: 5 }, .Blockquote { offset: 2, length: 2 }] }
+    assert to_markdown(crossing) == "*a*\n>*b*\n*c*\n"
+    let loose = Text { text: "ab\ncd", entities: [.Blockquote { offset: 1, length: 4 }, .Blockquote { offset: 3, length: 1 }, .Blockquote { offset: 9, length: 1 }, .Bold { offset: 0, length: 1 }] }
+    assert to_markdown(loose) == "*a*b\ncd"
+    assert to_markdown(Text { text: "a\n", entities: [.Blockquote { offset: 0, length: 9 }] }) == ">a\n"
+}
+
+test "styles that cross are refused" {
+    for (source, place) in [("*a_b*c_", 4u64), ("[*a](x)*", 3), (">*a\nb*", 1), ("*a\n>b*", 5)] {
+        assert (try from_markdown(source)).err() == .Some(Malformed { at: place })
+    }
+}
+
+test "places outside of a text are ignored" {
+    let t = Text { text: "ab", entities: [.Bold { offset: 1, length: std.i32.MAX }, .Bold { offset: -1, length: 2 }, .Blockquote { offset: 1, length: std.i32.MAX }, .Blockquote { offset: -3, length: 4 }] }
+    assert to_html(t) == "ab" && to_markdown(t) == "ab"
+}
+
+test "attributes are told apart, whatever is in them" {
+    assert from_html("<a title='see > href=\"https://wrong\"' href = https://right>x</a>")?.entities == [.TextUrl { offset: 0, length: 1, url: "https://right" }]
+    assert from_html("<a href=\"\">x</a>")?.entities == [.TextUrl { offset: 0, length: 1, url: "" }]
+    for html in ["<tg-emoji emoji-id=\"bad\">x</tg-emoji>", "<tg-emoji>x</tg-emoji>", "<a href='x>y"] { assert (try from_html(html)).err() == .Some(Malformed { at: 0 }) }
+}
+
+test "long markup without an end is read quickly" {
+    let brackets = ""
+    let marks = ""
+    for _ in 0..50000 {
+        brackets.push("[a](")
+        marks.push("&")
+    }
+    assert from_markdown(brackets)? == plain(brackets) && from_html(marks)? == plain(marks)
 }

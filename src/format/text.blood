@@ -62,27 +62,24 @@ fn units_in(piece: str) -> i32 {
 
 fn Builder.begin(mut b: Builder, style: Style, at: u64) { b.open.push(Open { style: style.clone(), offset: b.units, at }) }
 
-/// Ends the style begun at `place` in `open`, as if it ended `back` units ago.
-fn Builder.end(mut b: Builder, place: u64, back: i32) {
-    let done = b.open[place].clone()
-    let left: Vec<Open> = []
-    for i in 0..b.open.len() {
-        if i != place { left.push(b.open[i].clone()) }
-    }
-    b.open = left
+/// Ends the style that began last, as if it ended `back` units ago.
+fn Builder.end(mut b: Builder, back: i32) {
+    let done = b.open.pop() catch { NotFound {} => return }
     let length = b.units - back - done.offset
     if length > 0 { b.entities.push(entity(done.style, done.offset, length)) }
 }
 
-fn Builder.find(b: Builder, style: Style) -> Option<u64> {
-    for i in 0..b.open.len() {
-        if b.open[i].style == style { return .Some(i) }
+fn Builder.is_open(b: Builder, style: Style) -> bool {
+    for o in b.open {
+        if o.style == style { return true }
     }
-    .None
+    false
 }
 
+fn Builder.is_last(b: Builder, style: Style) -> bool { !b.open.is_empty() && b.open[b.open.len() - 1].style == style }
+
 fn Builder.finish(mut b: Builder) -> Text fails { Malformed } {
-    if !b.open.is_empty() { fail Malformed { at: b.open[0].at } }
+    if !b.open.is_empty() { fail Malformed { at: b.open[b.open.len() - 1].at } }
     b.entities.sort_by() { x, y =>
         let (a, m) = span(x)
         let (c, n) = span(y)
@@ -151,12 +148,18 @@ trait Dialect {
 fn render<D: Dialect>(text: Text, language: D) -> str {
     let spans: Vec<(Style, i32, i32)> = []
     for e in text.entities {
-        if style_of(e) is .Some((style, offset, length)) && length > 0 { spans.push((style.clone(), offset, offset + length)) }
+        if style_of(e) is .Some((style, offset, length)) && offset >= 0 && length > 0 && length <= std.i32.MAX - offset { spans.push((style.clone(), offset, offset + length)) }
     }
     spans.sort_by() { x, y =>
-        let (_, a, m) = x
-        let (_, c, n) = y
-        if a != c { a.cmp(c) } else { n.cmp(m) }
+        let (s, a, m) = x
+        let (t, c, n) = y
+        if a != c {
+            a.cmp(c)
+        } else if (s is .Quote { .. }) != (t is .Quote { .. }) {
+            if s is .Quote { .. } { .Less } else { .Greater }
+        } else {
+            n.cmp(m)
+        }
     }
     let out = ""
     let open: Vec<(Style, i32)> = []

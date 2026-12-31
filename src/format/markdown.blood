@@ -4,27 +4,30 @@ const SPECIAL: str = "_*[]()~`>#+-=|{}.!\\"
 
 /// Reads the Markdown of Telegram's bots, MarkdownV2: `*bold*`, `_italic_`, `__underline__`,
 /// `~strike~`, `||spoiler||`, `[text](url)`, code in backticks and lines that begin with `>`.
-/// Also takes `**bold**`. Put `\` before a character that means itself.
+/// Put `\` before a character that means itself. `**bold**` is not bold: two stars are nothing.
 pub fn from_markdown(source: str) -> Text fails { Malformed } {
     let b = Builder {}
+    let labels = labels_in(source)
     let links: Vec<u64> = []
+    let unclosed = false
     let i: u64 = 0
     let starts = true
     while i < source.len() {
         let rest = source[i..]
-        let quote = b.find(.Quote { collapsed: false })
         if starts {
             starts = false
-            if rest.starts_with(">") {
-                if quote.is_none() { b.begin(.Quote { collapsed: false }, i) }
-                i += 1
+            let again = rest.starts_with("**>")
+            if b.quote() is .Some(place) && (again || !rest.starts_with(">")) { b.end_quote(place, 1)? }
+            if again || rest.starts_with(">") {
+                if b.quote().is_none() { b.begin(.Quote { collapsed: false }, i) }
+                i += if again { 3 } else { 1 }
                 continue
             }
-            if quote is .Some(place) { b.end(place, 1) }
         }
         let c = rest.byte(0)
-        if c == '\\' && rest.len() > 1 && is_special(rest.byte(1)) {
+        if c == '\\' && rest.len() > 1 && can_be_escaped(rest.byte(1)) {
             b.push(rest[1..2])
+            starts = rest.byte(1) == '\n'
             i += 2
         } else if rest.starts_with("```") {
             i += read_block(mut b, rest, i)?
@@ -32,33 +35,26 @@ pub fn from_markdown(source: str) -> Text fails { Malformed } {
             let (code, used) = until(rest[1..], "`") ?? { fail Malformed { at: i } }
             b.begin(.Code, i)
             b.push(code)
-            b.end(b.open.len() - 1, 0)
+            b.end(0)
             i += 1 + used
-        } else if rest.starts_with("||") {
-            toggle(mut b, .Spoiler, i)
+        } else if rest.starts_with("||") && b.quote() is .Some(place) && !b.is_open(.Spoiler) && ends_quote(rest[2..]) {
+            b.open[place].style = .Quote { collapsed: true }
             i += 2
-        } else if rest.starts_with("**") {
-            toggle(mut b, .Bold, i)
-            i += 2
-        } else if c == '*' {
-            toggle(mut b, .Bold, i)
-            i += 1
-        } else if rest.starts_with("__") {
-            toggle(mut b, .Underline, i)
-            i += 2
-        } else if c == '_' {
-            toggle(mut b, .Italic, i)
-            i += 1
-        } else if c == '~' {
-            toggle(mut b, .Strike, i)
-            i += 1
-        } else if (c == '[' || rest.starts_with("![")) && link_after(rest) is .Some((url, _)) {
-            b.begin(style_of_link(url), i)
-            links.push(i + end_of_label(rest))
-            i += if c == '!' { 2 } else { 1 }
+        } else if style_at(rest) is .Some((style, long)) {
+            toggle(mut b, style, i)?
+            i += long
+        } else if !unclosed && (c == '[' || rest.starts_with("![")) && labels.lookup(if c == '!' { i + 1 } else { i }) is .Some(end) {
+            if until(source[end + 2..], ")") is .Some((url, _)) {
+                b.begin(style_of_link(url), i)
+                links.push(end)
+                i += if c == '!' { 2 } else { 1 }
+            } else {
+                unclosed = true
+            }
         } else if !links.is_empty() && links[links.len() - 1] == i {
             let _ = links.pop() catch { NotFound {} => 0 }
-            end_link(mut b)
+            if !b.is_in_link() { fail Malformed { at: i } }
+            b.end(0)
             let (_, used) = until(rest[2..], ")") ?? { fail Malformed { at: i } }
             i += 2 + used
         } else {
@@ -69,12 +65,13 @@ pub fn from_markdown(source: str) -> Text fails { Malformed } {
             i += to
         }
     }
-    if b.find(.Quote { collapsed: false }) is .Some(place) { b.end(place, 0) }
+    if b.quote() is .Some(place) { b.end_quote(place, 0)? }
     b.finish()?
 }
 
-/// Writes a text so that [[telegore.format.from_markdown]] reads the same one.
-pub fn to_markdown(text: Text) -> str { render(text, Markdown {}) }
+/// Writes a text so that [[telegore.format.from_markdown]] reads the same one. Quotes always take
+/// whole lines, so others are left out, and a style that crosses the edge of one is cut there.
+pub fn to_markdown(text: Text) -> str { render(on_whole_lines(text), Markdown {}) }
 
 struct Markdown {}
 
@@ -84,8 +81,8 @@ impl Dialect for Markdown {
             .Pre { language: name } => out.push("```$name\n")
             .Link { .. } | .User { .. } => out.push("[")
             .Emoji { .. } => out.push("![")
-            .Quote { .. } => out.push(">")
-            _ => out.push(mark(style))
+            .Quote { .. } => out.push(if follows_quote(out) { "**>" } else { ">" })
+            _ => push_mark(mut out, mark(style))
         }
     }
     fn end(language: Markdown, style: Style, mut out: str) {
@@ -94,8 +91,8 @@ impl Dialect for Markdown {
             .Link { url } => out.push("](${escaped(url, ")\\")})")
             .User { id } => out.push("](tg://user?id=$id)")
             .Emoji { id } => out.push("](tg://emoji?id=$id)")
-            .Quote { .. } => {}
-            _ => out.push(mark(style))
+            .Quote { collapsed } => out.push(if collapsed { "||" } else { "" })
+            _ => push_mark(mut out, mark(style))
         }
     }
     fn escape(language: Markdown, c: str, inside: [Style], mut out: str) {
@@ -137,11 +134,69 @@ priv fn escaped(text: str, special: str) -> str {
     out
 }
 
-priv fn is_special(c: u8) -> bool { std.bytes.of_str(SPECIAL).contains(c) }
+priv fn can_be_escaped(c: u8) -> bool { c >= 1 && c <= 126 }
 
-/// Ends a style that is open, in whatever order they began, or begins it.
-priv fn toggle(mut b: Builder, style: Style, at: u64) {
-    if b.find(style) is .Some(place) { b.end(place, 0) } else { b.begin(style, at) }
+/// Keeps `_` and `__` apart with an empty piece of code, since together they read as `__` and `_`.
+priv fn push_mark(mut out: str, mark: str) {
+    if mark.starts_with("_") && out.ends_with("_") {
+        let slashes: u64 = 0
+        while slashes + 1 < out.len() && out.byte(out.len() - 2 - slashes) == '\\' { slashes += 1 }
+        if slashes % 2 == 0 { out.push("``") }
+    }
+    out.push(mark)
+}
+
+/// Whether the line before the one that begins here is quoted.
+priv fn follows_quote(out: str) -> bool {
+    if !out.ends_with("\n") { return false }
+    let start = out.len() - 1
+    while start > 0 && out.byte(start - 1) != '\n' { start -= 1 }
+    out[start..].starts_with(">") || out[start..].starts_with("**>")
+}
+
+/// The style that begins or ends here, and how long its mark is.
+priv fn style_at(rest: str) -> Option<(Style, u64)> {
+    if rest.starts_with("||") { return .Some((.Spoiler, 2)) }
+    if rest.starts_with("__") { return .Some((.Underline, 2)) }
+    match rest.byte(0) {
+        '*' => .Some((.Bold, 1))
+        '_' => .Some((.Italic, 1))
+        '~' => .Some((.Strike, 1))
+        _ => .None
+    }
+}
+
+priv fn toggle(mut b: Builder, style: Style, at: u64) fails { Malformed } {
+    if b.is_last(style) {
+        b.end(0)
+    } else if b.is_open(style) {
+        fail Malformed { at }
+    } else {
+        b.begin(style, at)
+    }
+}
+
+priv fn Builder.quote(b: Builder) -> Option<u64> {
+    for i in 0..b.open.len() {
+        if b.open[i].style is .Quote { .. } { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Builder.end_quote(mut b: Builder, place: u64, back: i32) fails { Malformed } {
+    if place + 1 != b.open.len() { fail Malformed { at: b.open[b.open.len() - 1].at } }
+    b.end(back)
+}
+
+/// Whether a quote ends before `rest`, so that `||` there hides most of it.
+priv fn ends_quote(rest: str) -> bool { rest.is_empty() || (rest.starts_with("\n") && !rest.starts_with("\n>")) }
+
+priv fn Builder.is_in_link(b: Builder) -> bool {
+    if b.open.is_empty() { return false }
+    match b.open[b.open.len() - 1].style {
+        .Link { .. } | .User { .. } | .Emoji { .. } => true
+        _ => false
+    }
 }
 
 /// What comes before `stop`, without its escapes, and how long it was with `stop`.
@@ -150,7 +205,7 @@ priv fn until(rest: str, stop: str) -> Option<(str, u64)> {
     let i: u64 = 0
     while i < rest.len() {
         if rest[i..].starts_with(stop) { return .Some((out, i + stop.len())) }
-        if rest.byte(i) == '\\' && i + 1 < rest.len() && is_special(rest.byte(i + 1)) { i += 1 }
+        if rest.byte(i) == '\\' && i + 1 < rest.len() && can_be_escaped(rest.byte(i + 1)) { i += 1 }
         let to = i + 1
         while to < rest.len() && !rest.is_char_boundary(to) { to += 1 }
         out.push(rest[i..to])
@@ -170,7 +225,7 @@ priv fn read_block(mut b: Builder, rest: str, at: u64) -> u64 fails { Malformed 
     }
     b.begin(.Pre { language }, at)
     b.push(code)
-    b.end(b.open.len() - 1, 0)
+    b.end(0)
     3 + used
 }
 
@@ -181,40 +236,71 @@ priv fn is_name(word: str) -> bool {
     true
 }
 
-/// Where the `]` of a label is that begins at the start of `rest`.
-priv fn end_of_label(rest: str) -> u64 {
-    let depth: u64 = 0
+/// The `](` that goes with each `[`.
+priv fn labels_in(source: str) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    let open: Vec<u64> = []
     let i: u64 = 0
-    while i < rest.len() {
-        let c = rest.byte(i)
+    while i < source.len() {
+        let c = source.byte(i)
         if c == '\\' {
             i += 2
             continue
         }
-        if c == '[' { depth += 1 }
-        if c == ']' {
-            if depth == 1 { return i }
-            depth -= 1
-        }
+        if c == '[' { open.push(i) }
+        if c == ']' && (try open.pop()) is .Ok(start) && i + 1 < source.len() && source.byte(i + 1) == '(' { out.insert(start, i) }
         i += 1
     }
-    rest.len()
+    out
 }
 
-/// The address of a link whose label begins here.
-priv fn link_after(rest: str) -> Option<(str, u64)> {
-    let end = end_of_label(rest)
-    if end >= rest.len() || !rest[end..].starts_with("](") { return .None }
-    until(rest[end + 2..], ")")
-}
-
-priv fn end_link(mut b: Builder) {
-    let place = b.open.len()
-    while place > 0 {
-        place -= 1
-        if b.open[place].style is .Link { .. } || b.open[place].style is .User { .. } || b.open[place].style is .Emoji { .. } {
-            b.end(place, 0)
-            return
-        }
+/// Fits quotes to lines, and cuts what crosses their edges.
+priv fn on_whole_lines(text: Text) -> Text {
+    let quotes: Vec<(bool, i32, i32)> = []
+    for e in text.entities {
+        let .Blockquote { collapsed, offset, length } = e else { continue }
+        if offset < 0 || length <= 0 || length > std.i32.MAX - offset { continue }
+        if fitted(text.text, offset, offset + length) is .Some(stop) { quotes.push((collapsed, offset, stop)) }
     }
+    if quotes.is_empty() && !has_quote(text) { return text.clone() }
+    let out: Vec<telegore.api.MessageEntity> = []
+    for (collapsed, start, stop) in quotes { out.push(entity(.Quote { collapsed }, start, stop - start)) }
+    for e in text.entities {
+        let .Some((style, offset, length)) = style_of(e) else { continue }
+        if style is .Quote { .. } || offset < 0 || length <= 0 || length > std.i32.MAX - offset { continue }
+        let pieces: Vec<(i32, i32)> = [(offset, offset + length)]
+        for (_, start, stop) in quotes {
+            let cut: Vec<(i32, i32)> = []
+            for (from, to) in pieces {
+                for (a, z) in [(from, std.num.min(to, start - 1)), (std.num.max(from, start), std.num.min(to, stop)), (std.num.max(from, stop + 1), to)] {
+                    if a < z { cut.push((a, z)) }
+                }
+            }
+            pieces = cut
+        }
+        for (from, to) in pieces { out.push(entity(style, from, to - from)) }
+    }
+    Text { text: text.text.clone(), entities: out }
+}
+
+priv fn has_quote(text: Text) -> bool {
+    for e in text.entities {
+        if e is .Blockquote { .. } { return true }
+    }
+    false
+}
+
+/// Where a quote ends when it takes whole lines, without the last line break. Nothing if it does not.
+priv fn fitted(text: str, start: i32, stop: i32) -> Option<i32> {
+    let at: i32 = 0
+    let fresh = true
+    let begins = false
+    for c in text.chars() {
+        if at == start { begins = fresh }
+        if at == stop && fresh && stop - 1 > start { return if begins { .Some(stop - 1) } else { .None } }
+        if at == stop { return if begins && c == '\n' { .Some(stop) } else { .None } }
+        at += if c >= 0x10000 { 2 } else { 1 }
+        fresh = c == '\n'
+    }
+    if begins && at <= stop { .Some(if fresh && at - 1 > start { at - 1 } else { at }) } else { .None }
 }

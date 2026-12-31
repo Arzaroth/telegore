@@ -9,13 +9,13 @@ pub fn from_html(source: str) -> Text fails { Malformed } {
     while i < source.len() {
         let rest = source[i..]
         if rest.starts_with("<") {
-            let end = rest.find(">") catch { NotFound {} => fail Malformed { at: i } }
+            let end = end_of_tag(rest) ?? { fail Malformed { at: i } }
             let tag = rest[1..end]
             if tag.starts_with("/") {
                 let name = tag[1..].trim().clone()
                 if names.is_empty() || names[names.len() - 1] != name { fail Malformed { at: i } }
                 let _ = names.pop() catch { NotFound {} => "" }
-                if b.open.len() > names.len() { b.end(b.open.len() - 1, 0) }
+                if b.open.len() > names.len() { b.end(0) }
             } else {
                 let name = first_word(tag)
                 if !(name == "code" && b.name_block(attribute(tag, "class") ?? "")) {
@@ -99,8 +99,8 @@ priv fn style_of_tag(name: str, tag: str) -> Option<Style> {
         "code" => .Code
         "pre" => .Pre { language: "" }
         "a" => style_of_link(attribute(tag, "href") ?? { return .None })
-        "tg-emoji" => style_of_link("tg://emoji?id=${attribute(tag, "emoji-id") ?? { return .None }}")
-        "blockquote" => .Quote { collapsed: tag.contains(" expandable") }
+        "tg-emoji" => .Emoji { id: std.text.parse_i64(attribute(tag, "emoji-id") ?? { return .None }) ?? { return .None } }
+        "blockquote" => .Quote { collapsed: attribute(tag, "expandable").is_some() }
         _ => return .None
     }
     .Some(style)
@@ -112,13 +112,45 @@ priv fn first_word(tag: str) -> str {
     tag[..to].clone()
 }
 
-/// The value of `name="value"`, in either kind of quotes.
-priv fn attribute(tag: str, name: str) -> Option<str> {
-    let start = tag.find(" $name=") catch { NotFound {} => return .None }
-    let rest = tag[start + name.len() + 2..]
-    if rest.is_empty() || (rest.byte(0) != '"' && rest.byte(0) != '\'') { return .None }
-    let end = rest.find_from(rest[..1], 1) catch { NotFound {} => return .None }
-    .Some(unquoted(rest[1..end]))
+/// Where a tag ends. A `>` in quotes belongs to it.
+priv fn end_of_tag(rest: str) -> Option<u64> {
+    let quote: u8 = 0
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '>' {
+            return .Some(i)
+        } else if c == '"' || c == '\'' {
+            quote = c
+        }
+    }
+    .None
+}
+
+/// The value of an attribute, in quotes of either kind or none. Empty when it has only a name.
+priv fn attribute(tag: str, wanted: str) -> Option<str> {
+    let i = first_word(tag).len()
+    while i < tag.len() {
+        while i < tag.len() && tag.byte(i) <= ' ' { i += 1 }
+        let start = i
+        while i < tag.len() && tag.byte(i) > ' ' && tag.byte(i) != '=' { i += 1 }
+        let name = tag[start..i]
+        while i < tag.len() && tag.byte(i) <= ' ' { i += 1 }
+        let value = ""
+        if i < tag.len() && tag.byte(i) == '=' {
+            i += 1
+            while i < tag.len() && tag.byte(i) <= ' ' { i += 1 }
+            let quote: u8 = if i < tag.len() && (tag.byte(i) == '"' || tag.byte(i) == '\'') { tag.byte(i) } else { 0 }
+            if quote != 0 { i += 1 }
+            let from = i
+            while i < tag.len() && (if quote != 0 { tag.byte(i) != quote } else { tag.byte(i) > ' ' }) { i += 1 }
+            value = tag[from..i].clone()
+            if quote != 0 { i += 1 }
+        }
+        if name == wanted { return .Some(unquoted(value)) }
+    }
+    .None
 }
 
 priv fn unquoted(text: str) -> str {
@@ -140,7 +172,9 @@ priv fn unquoted(text: str) -> str {
 /// The character that `&name;` or `&#number;` stands for, and how long that was.
 priv fn character(rest: str) -> Option<(str, u64)> {
     if !rest.starts_with("&") { return .None }
-    let end = rest.find(";") catch { NotFound {} => return .None }
+    let end: u64 = 1
+    while end < rest.len() && is_in_name(rest.byte(end)) { end += 1 }
+    if end == rest.len() || rest.byte(end) != ';' { return .None }
     let name = rest[1..end]
     let c = match name {
         "lt" => "<"
@@ -162,3 +196,5 @@ priv fn character(rest: str) -> Option<(str, u64)> {
 }
 
 priv fn quoted(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv fn is_in_name(c: u8) -> bool { c == '#' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }

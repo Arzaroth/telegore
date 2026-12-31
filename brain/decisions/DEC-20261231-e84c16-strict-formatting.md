@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** Markdown follows the MarkdownV2 of Telegram's bots and also takes `**bold**`. HTML takes the tags those bots may use. Text that breaks the rules fails with `Malformed` and the place. Offsets count UTF-16 units, as Telegram does.
+**What** Markdown follows the MarkdownV2 of Telegram's bots to the letter, so `**bold**` is not bold. HTML takes the tags those bots may use. Text that breaks the rules fails with `Malformed` and the place. Offsets count UTF-16 units, as Telegram does.
 
 **Why** A guess would send something other than what was written, to other people. The offsets differ from bytes and from letters, so the library counts them.
 
