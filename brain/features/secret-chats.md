@@ -46,7 +46,7 @@ give the authenticated inner bytes for the application to interpret using the
 Use `chat.service(.Read { ids: [random_id] })` to prepare a read receipt.
 The other actions are `Delete`, `Screenshot`, `FlushHistory`, `SetTtl`,
 `Typing` and `Noop`. The identifiers are the random ids inside the
-authenticated messages. Each list can have up to 4,096 ids. Send the
+authenticated messages. Each outgoing list can have up to 4,096 ids. Incoming lists must fit the authenticated packet. Send the
 resulting call like text. An incoming `Service` gives the random id and
 the typed action. Apply these actions in order. The application tracks the
 default lifetime, passes it to `text`, starts timers and erases expired
@@ -73,9 +73,13 @@ For every received packet, including a `Gap`, follow these steps.
    call, if any, using the same retry rules. It requests a missing range
    only once. A duplicate or another packet beyond the same hole does
    not need a second request.
+4. If the service call succeeded but a replay fails to arrive by the
+   application’s deadline, call `chat.retry_missing()` and send its
+   result, if any. This gives the remaining gap a new request number.
+   Repeating an already processed request would be ignored as a duplicate.
 
 A `Gap` reports the first and last missing wire sequence numbers. The chat
-holds the later messages in memory, up to 32 messages and up to 128
+holds the later messages in memory, up to 32 messages and up to 127
 positions ahead. The history covers the newest 128 unacknowledged calls,
 up to 8 MiB of packet data. If a new call would evict a requested replay,
 `ReplayPending` asks the application to drain replays and try again.

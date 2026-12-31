@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** Number service messages like text. Authenticate and validate the envelope and action before changing either counter. Hold up to 32 out-of-order messages at most 128 positions ahead. Check acknowledgements against both earlier and later buffered messages. Schedule a resend immediately, once per sequence number, even across a gap. Keep up to 128 outstanding encrypted calls and 8 MiB of packet data. Remove acknowledged calls. For deleted text keep only the original id and counters for a replacement deletion. An unavailable replay range or an excessive gap closes the chat.
+**What** Number service messages like text. Authenticate and validate the envelope and action before changing either counter. Hold up to 32 out-of-order messages at most 127 positions ahead. Check acknowledgements against both earlier and later buffered messages. Schedule a resend immediately, once per sequence number, even across a gap. Let the application request a missing range again after a timeout with a fresh sequence number. Keep up to 128 outstanding encrypted calls and 8 MiB of packet data. Remove acknowledged calls. For deleted text keep only the original id and counters for a replacement deletion. An unavailable replay range or an excessive gap closes the chat.
 
 **Why** Either side may have missing messages. Waiting for the gap to close before handling a resend could leave both peers waiting forever. Reassigning counters would break the order and sending deleted text again would expose it. The bounds limit memory consumed by a peer. The application owns the network calls, their retries, timers, storage and deletion of its copies.
 
