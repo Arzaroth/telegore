@@ -171,3 +171,23 @@ test "a short answer names the chat it was sent to" {
         assert place_of(client.send(.Me, Outgoing.plain("a"))?) == .Some(.User { user_id: 3 })
     }
 }
+
+test "a message that ends with a code block keeps it" {
+    provide { Staged } {
+        let block: Vec<telegore.api.MessageEntity> = [.Pre { offset: 0, length: 1, language: "" }]
+        let changed: telegore.api.Updates = told([.EditMessage { message: said(5, "x", .User { user_id: 7 }), pts: 1, pts_count: 1 }])
+        let steps = [
+            expect(telegore.api.messages.SendMessage { peer: CLUB, message: "x", random_id: 2, entities: .Some(block.clone()) }, told(new_in_club(50, 2)))
+            expect(telegore.api.messages.EditMessage { peer: CLUB, id: 5, message: .Some("x"), entities: .Some(block.clone()) }, changed)
+            expect(telegore.api.messages.SendMultiMedia { peer: CLUB, multi_media: [telegore.api.InputSingleMedia { media: .Document { id: .InputDocument { id: 4, access_hash: 5, file_reference: [6] } }, random_id: 3, message: "x", entities: .Some(block.clone()) }] }, told(new_in_club(51, 3)))
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 3 }
+        let what = Outgoing.markdown("```\nx\n```")?
+        assert id_of(client.send(CLUB, what)?) == 50
+        assert id_of(client.edit(CLUB, 5, what)?) == 5
+        what.media = .Some(.Document { id: .InputDocument { id: 4, access_hash: 5, file_reference: [6] } })
+        assert client.send_album(CLUB, [what.clone()])?.len() == 1
+        assert client.article("1", "t", "a", what) is .InputBotInlineResult { send_message: .Text { message, entities, .. }, .. } && message == "x" && entities == .Some(block.clone())
+    }
+}

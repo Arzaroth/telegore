@@ -146,3 +146,17 @@ test "long markup without an end is read quickly" {
     }
     assert from_markdown(brackets)? == plain(brackets) && from_html(marks)? == plain(marks)
 }
+
+test "white space at the end goes, and what reached into it ends earlier" {
+    let block = from_markdown("```blood\nlet x = 1\n```")?.trimmed()
+    assert block == Text { text: "let x = 1", entities: [.Pre { offset: 0, length: 9, language: "blood" }] }
+    let mixed = Text { text: "\u{1F600} a \n\t", entities: [.Bold { offset: 0, length: 7 }, .Italic { offset: 4, length: 2 }, .Code { offset: 3, length: 1 }, .Url { offset: 4, length: 3 }] }
+    assert mixed.trimmed() == Text { text: "\u{1F600} a", entities: [.Bold { offset: 0, length: 4 }, .Code { offset: 3, length: 1 }, .Url { offset: 4, length: 3 }] }
+    for last in ["\u{1F600}", "\u{e9}", "\u{4e2d}"] { assert plain(last).trimmed() == plain(last) && plain("$last\n").trimmed() == plain(last) }
+    let someone: telegore.api.InputUser = .InputUser { user_id: 7, access_hash: 70 }
+    assert Text { text: "Anna ", entities: [.InputMessageEntityMentionName { offset: 0, length: 5, user_id: someone.clone() }] }.trimmed() == Text { text: "Anna", entities: [.InputMessageEntityMentionName { offset: 0, length: 4, user_id: someone }] }
+    let odd: Vec<telegore.api.MessageEntity> = [.Bold { offset: -5, length: 1 }, .Bold { offset: std.i32.MIN, length: std.i32.MAX }, .Bold { offset: 0, length: -1 }]
+    assert Text { text: "a ", entities: odd.clone() }.trimmed().entities == odd
+    assert Text { text: "a ", entities: [.Bold { offset: 0, length: std.i32.MAX }, .Bold { offset: 1, length: std.i32.MAX }] }.trimmed().entities == [.Bold { offset: 0, length: 1 }]
+    assert plain(" \n").trimmed() == plain("") && plain("  a").trimmed() == plain("  a")
+}

@@ -15,6 +15,31 @@ pub struct Malformed { pub at: u64 }
 /// Text without anything special.
 pub fn plain(text: str) -> Text { Text { text: text.clone() } }
 
+/// Without the white space at the end. Telegram takes that off and then drops, whole, whatever
+/// reached into it, such as the code block that a message ends with.
+pub fn Text.trimmed(t: Text) -> Text {
+    let size = t.text.len()
+    while size > 0 && is_white(t.text.byte(size - 1)) { size -= 1 }
+    let text = t.text[..size].clone()
+    let end = units_in(text)
+    let entities: Vec<telegore.api.MessageEntity> = []
+    for e in t.entities {
+        if e is .InputMessageEntityMentionName { offset, length, user_id } && reaches(offset, length, end) {
+            if offset < end { entities.push(.InputMessageEntityMentionName { offset, length: end - offset, user_id: user_id.clone() }) }
+        } else if style_of(e) is .Some((style, offset, length)) && reaches(offset, length, end) {
+            if offset < end { entities.push(entity(style, offset, end - offset)) }
+        } else {
+            entities.push(e.clone())
+        }
+    }
+    Text { text, entities }
+}
+
+priv fn is_white(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
+/// Whether a part goes past `end`, for any numbers a program may have made up.
+priv fn reaches(offset: i32, length: i32, end: i32) -> bool { offset >= 0 && length > 0 && (offset >= end || length > end - offset) }
+
 /// What Markdown and HTML can both say about a part of a text.
 @derive(Eq, Show)
 enum Style {

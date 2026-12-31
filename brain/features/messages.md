@@ -29,6 +29,10 @@ way bots write them. In this Markdown one star is bold and two are nothing.
 `telegore.format` also turns a message back into either. A mention
 by number works for people the client can address. Others stay plain text.
 
+White space at the end of a text is not sent. Telegram would take it off and drop the
+formatting that reaches into it. Telegram also completes links: `https://example.com`
+comes back as `https://example.com/`.
+
 A `TimedOut` when sending leaves it open whether the message arrived. The random number
 that would let Telegram notice a repeat is new for each `Client.send`, so look in the
 chat before sending again.

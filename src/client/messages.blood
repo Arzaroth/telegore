@@ -44,6 +44,14 @@ pub fn stored_media(file: RemoteFile) -> Option<telegore.api.InputMedia> {
     }
 }
 
+fn Outgoing.trimmed(what: Outgoing) -> Outgoing {
+    let text = telegore.format.Text { text: what.text.clone(), entities: what.entities.clone() }.trimmed()
+    let out = what.clone()
+    out.text = text.text
+    out.entities = text.entities
+    out
+}
+
 /// The text of a message with what is special about it.
 pub fn text_of(message: telegore.api.Message) -> telegore.format.Text {
     let .Message { message: text, entities, .. } = message else { return telegore.format.plain("") }
@@ -51,7 +59,8 @@ pub fn text_of(message: telegore.api.Message) -> telegore.format.Text {
 }
 
 /// Sends a message and returns it the way Telegram keeps it.
-pub fn Client.send(mut c: Client, chat: telegore.api.InputPeer, what: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+pub fn Client.send(mut c: Client, chat: telegore.api.InputPeer, given: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+    let what = given.trimmed()
     let peer_id = c.peer_of(chat)?
     let random_id = random_number()?
     let entities = c.addressed(what.entities)
@@ -75,7 +84,8 @@ pub fn Client.send_album(mut c: Client, chat: telegore.api.InputPeer, items: Vec
     let peer_id = c.peer_of(chat)?
     let numbers: Vec<i64> = []
     let all: Vec<telegore.api.InputSingleMedia> = []
-    for item in items {
+    for given in items {
+        let item = given.trimmed()
         let .Some(media) = item.media else { fail .Unsupported { what: "an album with a message that has no media" } }
         let random_id = random_number()?
         numbers.push(random_id)
@@ -88,7 +98,8 @@ pub fn Client.send_album(mut c: Client, chat: telegore.api.InputPeer, items: Vec
 }
 
 /// Replaces a message of one's own.
-pub fn Client.edit(mut c: Client, chat: telegore.api.InputPeer, id: i32, what: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+pub fn Client.edit(mut c: Client, chat: telegore.api.InputPeer, id: i32, given: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+    let what = given.trimmed()
     let entities = c.addressed(what.entities)
     let updates = c.call(telegore.api.messages.EditMessage { no_webpage: what.no_preview, peer: chat.clone(), id, message: .Some(what.text.clone()), media: what.media.clone(), reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
     let (list, users, chats) = parts(updates)
