@@ -1,0 +1,106 @@
+namespace telegore
+
+priv const BIND: u32 = 0xcdd42a05
+
+priv fn using_keys(port: u16) -> Options {
+    let o = options(port)
+    o.keys = telegore.mtproto.Server.keys()
+    o.temporary_keys = true
+    o.timeout_seconds = 3
+    o
+}
+
+priv fn bound() -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(true) } }
+
+test "temporary keys bind before the first API call and leave a saved identity intact" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([bound(), answer(2)])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .Some(known()))?
+            defer Client.close(move client)
+            let reply = client.call(telegore.api.help.GetNearestDc {})?
+            (reply.this_dc, client.identity().to_bytes())
+        }
+        let seen = std.sys.Thread.join(move server)
+        assert got is .Ok((dc, saved)) && dc == 2 && saved == known().to_bytes()
+        assert seen == [BIND, HELLO]
+    }
+}
+
+test "temporary keys use a distinct permanent handshake for a newcomer" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([bound(), answer(2)])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .None)?
+            defer Client.close(move client)
+            let _ = client.call(telegore.api.help.GetNearestDc {})?
+            client.identity().key.id
+        }
+        assert std.sys.Thread.join(move server) == [BIND, HELLO]
+        assert got is .Ok(id) && id != known().key.id
+    }
+}
+
+test "temporary binding refuses false, malformed and rejected answers without fallback" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let cases: Vec<telegore.mtproto.Step> = [
+            .Answer { body: telegore.tl.encode(false) },
+            .Answer { body: [1, 2, 3, 4] },
+            .Refuse { code: 400, reason: "TEMP_AUTH_KEY_EMPTY" },
+        ]
+        for n in 0..cases.len() {
+            let (port, server) = telegore.mtproto.play([cases[n].clone()])?
+            let got = try { Client.close(Client.connect(using_keys(port), .Some(known()))?) }
+            assert std.sys.Thread.join(move server) == [BIND]
+            let error = got.err()
+            if n == 0 { assert error is .Some(.BindingFailed) }
+            if n == 1 { assert error is .Some(.Unreadable { .. }) }
+            if n == 2 { assert error is .Some(.Refused { code: 400, .. }) }
+        }
+    }
+}
+
+test "temporary keys retry a rejected proof once with a fresh message" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let refused = telegore.mtproto.Step.Refuse { code: 400, reason: "ENCRYPTED_MESSAGE_INVALID" }
+        let (port, server) = telegore.mtproto.play([refused.clone(), bound()])?
+        let got = try { Client.close(Client.connect(using_keys(port), .Some(known()))?) }
+        assert std.sys.Thread.join(move server) == [BIND, BIND]
+        assert got.is_ok()
+        let (other, second) = telegore.mtproto.play([refused.clone(), refused])?
+        let lost = try { Client.close(Client.connect(using_keys(other), .Some(known()))?) }
+        assert std.sys.Thread.join(move second) == [BIND, BIND]
+        assert lost.err() is .Some(.Refused { code: 400, .. })
+    }
+}
+
+test "temporary key loss does not replay a pending call in another session" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([bound(), .Raw { bytes: [108, 254, 255, 255] }, bound(), answer(4)])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .Some(known()))?
+            defer Client.close(move client)
+            let first = try client.call(telegore.api.help.GetNearestDc {})
+            let second = client.call(telegore.api.help.GetNearestDc {})?
+            (first.err(), second.this_dc)
+        }
+        assert std.sys.Thread.join(move server) == [BIND, HELLO, BIND, HELLO]
+        assert got is .Ok((.Some(.KeyExpired), 4))
+    }
+}
+
+test "temporary keys rotate before another call once the renewal time arrives" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (port, server) = telegore.mtproto.play([.Depart { body: telegore.tl.encode(true) }, bound(), answer(3)])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .Some(known()))?
+            defer Client.close(move client)
+            assert client.renew_at > std.sys.Clock.now()
+            client.renew_at = 0
+            let reply = client.call(telegore.api.help.GetNearestDc {})?
+            reply.this_dc
+        }
+        assert std.sys.Thread.join(move server) == [BIND, BIND, HELLO]
+        assert got is .Ok(3)
+    }
+}

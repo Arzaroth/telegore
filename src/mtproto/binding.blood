@@ -19,7 +19,7 @@ pub fn Session.bind_temporary(mut s: Session, now: std.time.Timestamp, permanent
     s.send_as(now, message, body)?
 }
 
-priv fn Session.binding_proof(s: Session, permanent: AuthKey, message: i64, expires_at: i32, nonce: u64, noise: [u8]) -> Vec<u8> {
+fn Session.binding_proof(s: Session, permanent: AuthKey, message: i64, expires_at: i32, nonce: u64, noise: [u8]) -> Vec<u8> {
     let plain = std.bytes.Bytes.new()
     plain.push_bytes(noise[..16])
     plain.push_u64_le(message.to_u64())
@@ -44,7 +44,7 @@ priv fn Session.binding_proof(s: Session, permanent: AuthKey, message: i64, expi
 }
 
 /// Only the inner proof uses the MTProto 1.0 key schedule.
-priv fn binding_cipher(permanent: AuthKey, message_key: [u8]) -> (telegore.crypto.Aes256, Vec<u8>) {
+fn binding_cipher(permanent: AuthKey, message_key: [u8]) -> (telegore.crypto.Aes256, Vec<u8>) {
     let bytes = permanent.expose()
     let a = sha1_pair(message_key, bytes[..32])
     let h = std.crypto.Sha1.new()

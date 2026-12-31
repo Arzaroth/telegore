@@ -17,6 +17,7 @@ pub struct Server {
     prime: Vec<u8>
     g: u32 = 3
     dc: i32 = 0
+    lifetime: i32 = 0
     shared: Vec<u8> = []
 }
 
@@ -90,7 +91,8 @@ pub fn Server.answer_dh(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { tele
     assert proof.finish()[..] == body[192..]
 
     let inner = telegore.tl.Reader.new(data)
-    inner.expect(0xa9f55f95)?
+    let kind = inner.u32()?
+    assert kind == 0xa9f55f95 || kind == 0x56fddf88
     let pq = inner.bytes()?.to_vec()
     inner.expect_bytes([4u8])?
     inner.expect_bytes(p)?
@@ -103,6 +105,7 @@ pub fn Server.answer_dh(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { tele
     inner.expect_bytes(s.server_nonce)?
     s.new_nonce = inner.take(32)?.to_vec()
     s.dc = inner.i32()?
+    s.lifetime = if kind == 0x56fddf88 { inner.i32()? } else { 0 }
 
     let answer = std.bytes.Bytes.new()
     answer.push_u32_le(0xb5890dba)
@@ -291,6 +294,7 @@ pub struct Host {
     at: u64 = 0
     server: Server
     peer: Peer
+    permanent: AuthKey = shared_key()
     shaken: u64 = 0
     calls: Vec<u32> = []
 }
@@ -328,6 +332,8 @@ pub fn Host.shake(mut h: Host, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.
             let key: [u8; 256] = [0; 256]
             for i in 0..256 { key[i] = h.server.shared[i] }
             h.peer.key = AuthKey.new(key)
+            if h.server.lifetime == 0 { h.permanent = h.peer.key.clone() }
+            h.shaken = 0
             verdict
         }
     }
@@ -338,6 +344,7 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
     h.peer.session = session_in(h.peer.key, packet)
     for (id, sequence, body) in inside(h.peer, packet)? {
         if sequence % 2 == 0 || h.at >= h.steps.len() { continue }
+        if std.bytes.load_u32_le(body, 0) == 0xcdd42a05 { h.check_binding(id, body)? }
         h.calls.push(std.bytes.load_u32_le(body, 0))
         let step = h.steps[h.at].clone()
         h.at += 1
