@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Look for secrets that decide how long cryptography takes"
+set -euo pipefail
+blood build bench.timing.main -o target/timing
+target/timing

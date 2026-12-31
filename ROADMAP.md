@@ -18,7 +18,8 @@ yardstick for complete.
 - [x] Every type and method of layer 238.
       _Decided: [generated and committed](brain/decisions/DEC-20261230-7f1d42-generated-api.md)._
 - [x] A client that calls, waits, reconnects and waits out short flood waits.
-- [ ] Measure that AES and powers take the same time for different keys.
+- [x] Measure that AES and powers take the same time for different keys.
+      _Decided: [in the built program, by hand](brain/decisions/DEC-20261231-b6d904-measure-the-build.md)._
 
 ## 1 - Sign-in
 

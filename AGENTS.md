@@ -13,6 +13,8 @@ changing a rule and record new ones in the
 - Code that touches a key, a password or plaintext takes the same time whatever
   they hold: no branch and no table index on a secret. Check cryptography
   against published vectors or another implementation, never against itself.
+  Make a mask with `std.crypto.ct_mask_u64`, never by hand, and run
+  `mise run timing` after a change in `src/crypto/`.
 - Everything a server sends is hostile until checked. A bad packet is an error,
   never a crash, and sizes are checked before memory is taken.
 - Protocol code neither sends nor waits. It takes packets and the time and

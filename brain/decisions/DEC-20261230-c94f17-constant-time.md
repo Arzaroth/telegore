@@ -14,7 +14,7 @@
 
 **Where** `src/crypto/aes.blood`, `src/crypto/bignum.blood`, `src/crypto/rsa.blood`, `bench/*.blood`
 
-**Tests** `src/crypto/aes_tests.blood` compares with FIPS 197 and OpenSSL, `src/crypto/bignum_tests.blood` with Python. `bench/crypto.blood` measures speed. Nothing measures the timing itself yet.
+**Tests** `src/crypto/aes_tests.blood` compares with FIPS 197 and OpenSSL, `src/crypto/bignum_tests.blood` with Python. `bench/crypto.blood` measures speed and `bench/timing.blood` [the timing itself](DEC-20261231-b6d904-measure-the-build.md).
 
 **Evidence** A release build on a desktop encrypts at 47 MB/s and decrypts at 37 MB/s with IGE.
 
