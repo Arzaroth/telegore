@@ -6,6 +6,10 @@ Use a test account.
 
 ## Start a chat
 
+Start [following updates](updates.md) before requesting a chat. Call
+`client.follow(.None)` for a new stream or pass a saved place. Until then,
+the client can [drop an immediate confirmation](../decisions/DEC-20261231-1488e1-unread-updates-are-dropped.md).
+
 - The initiator calls `Client.request_secret(user)` with an addressable user.
   Keep the resulting `Pending` for the `Encryption` update whose completed chat
   matches `pending.id()`. Pass it to `client.finish_secret(move pending, chat)`.
