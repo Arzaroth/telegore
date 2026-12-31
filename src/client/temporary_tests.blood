@@ -96,11 +96,49 @@ test "temporary keys rotate before another call once the renewal time arrives" {
             let client = Client.connect(using_keys(port), .Some(known()))?
             defer Client.close(move client)
             assert client.renew_at > std.sys.Clock.now()
-            client.renew_at = 0
+            client.renew_at = 1
             let reply = client.call(telegore.api.help.GetNearestDc {})?
             reply.this_dc
         }
         assert std.sys.Thread.join(move server) == [BIND, BIND, HELLO]
         assert got is .Ok(3)
+    }
+}
+
+test "temporary key loss reports an unknown outcome even if the next binding fails" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let refused = telegore.mtproto.Step.Refuse { code: 400, reason: "TEMP_AUTH_KEY_EMPTY" }
+        let (port, server) = telegore.mtproto.play([bound(), .Raw { bytes: [108, 254, 255, 255] }, refused])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .Some(known()))?
+            defer Client.close(move client)
+            let first = try client.call(telegore.api.help.GetNearestDc {})
+            let second = try client.call(telegore.api.help.GetNearestDc {})
+            (first.err(), second.err())
+        }
+        let seen = std.sys.Thread.join(move server)
+        assert got is .Ok((.Some(.KeyExpired), .Some(.Refused { code: 400, .. })))
+        assert seen == [BIND, HELLO, BIND]
+    }
+}
+
+test "temporary renewal shares the caller deadline when the handshake stalls" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move silent)
+        let stalled = std.sys.SocketAddr.localhost(std.sys.Net.local_port(silent)?)
+        let (port, server) = telegore.mtproto.play([bound()])?
+        let got = try {
+            let client = Client.connect(using_keys(port), .Some(known()))?
+            defer Client.close(move client)
+            client.options.address = .Some(stalled)
+            client.renew_at = 0
+            let start = std.sys.Clock.now()
+            let waited = try client.advance(start + 100_000_000)
+            (waited.err(), std.sys.Clock.now() - start)
+        }
+        let seen = std.sys.Thread.join(move server)
+        assert seen == [BIND]
+        assert got is .Ok((.Some(.TimedOut), elapsed)) && elapsed >= 100_000_000 && elapsed < 2_000_000_000
     }
 }
