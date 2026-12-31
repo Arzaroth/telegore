@@ -36,8 +36,8 @@ fn Link.open_for(address: std.sys.SocketAddr, budget: u64) -> Link needs { std.s
     Link.over(move fd)?
 }
 
-fn Link.disguised(address: std.sys.SocketAddr, secret: [u8], dc: i32, padded: bool, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
-    let (hello, outgoing, incoming) = greeting(secret, dc, padded)?
+fn Link.with_greeting(address: std.sys.SocketAddr, move prepared: (Vec<u8>, telegore.crypto.CtrStream, telegore.crypto.CtrStream), padded: bool, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
+    let (hello, outgoing, incoming) = move prepared
     let link = Link.start(dial(address, budget)?, hello)?
     link.outgoing = .Some(outgoing)
     link.incoming = .Some(incoming)

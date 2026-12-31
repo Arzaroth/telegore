@@ -127,18 +127,22 @@ test "temporary renewal shares the caller deadline when the handshake stalls" {
         let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move silent)
         let stalled = std.sys.SocketAddr.localhost(std.sys.Net.local_port(silent)?)
-        let (port, server) = telegore.mtproto.play([bound()])?
+        let (port, server) = telegore.mtproto.play([bound(), reply(state(10, 1))])?
         let got = try {
             let client = Client.connect(using_keys(port), .Some(known()))?
             defer Client.close(move client)
+            client.follow(.None)?
             client.options.address = .Some(stalled)
             client.renew_at = 0
             let start = std.sys.Clock.now()
-            let waited = try client.advance(start + 100_000_000)
-            (waited.err(), std.sys.Clock.now() - start)
+            let waited = client.next(1)?
+            (waited.is_none(), std.sys.Clock.now() - start)
         }
         let seen = std.sys.Thread.join(move server)
-        assert seen == [BIND]
-        assert got is .Ok((.Some(.TimedOut), elapsed)) && elapsed >= 100_000_000 && elapsed < 2_000_000_000
+        assert seen == [BIND, HELLO]
+        let (empty, elapsed) = got?
+        assert empty
+        assert elapsed >= 1_000_000_000
+        assert elapsed < 2_500_000_000
     }
 }

@@ -3,17 +3,28 @@ namespace telegore.net
 const PADDED: u32 = 0xdddd_dddd
 
 pub fn Link.obfuscated(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
-    Link.disguised(address, [], 0, false, CONNECT_LIMIT)?
+    Link.with_greeting(address, greeting([], 0, false)?, false, CONNECT_LIMIT)?
 }
 
 pub fn Link.proxy(address: std.sys.SocketAddr, secret: [u8], dc: i32) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
-    Link.proxy_for(address, secret, dc, CONNECT_LIMIT)?
+    let padded = proxy_padding(secret, dc)?
+    let offset: u64 = if padded { 1 } else { 0 }
+    Link.with_greeting(address, greeting(secret[offset..], dc, padded)?, padded, CONNECT_LIMIT)?
 }
 
-fn Link.proxy_for(address: std.sys.SocketAddr, secret: [u8], dc: i32, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+fn Link.disguised_until(address: std.sys.SocketAddr, secret: [u8], dc: i32, deadline: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { LinkError } {
+    let padded = if dc == 0 && secret.is_empty() { false } else { proxy_padding(secret, dc)? }
+    let offset: u64 = if padded { 1 } else { 0 }
+    let prepared = greeting(secret[offset..], dc, padded)?
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .Closed }
+    Link.with_greeting(address, prepared, padded, deadline - now)?
+}
+
+priv fn proxy_padding(secret: [u8], dc: i32) -> bool fails { LinkError } {
     if dc == 0 || dc < -32_767 || dc > 32_767 { fail .InvalidProxy }
-    if secret.len() == 16 { return Link.disguised(address, secret, dc, false, budget)? }
-    if secret.len() == 17 && secret[0] == 0xdd { return Link.disguised(address, secret[1..], dc, true, budget)? }
+    if secret.len() == 16 { return false }
+    if secret.len() == 17 && secret[0] == 0xdd { return true }
     fail .InvalidProxy
 }
 

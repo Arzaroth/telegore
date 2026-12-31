@@ -157,7 +157,17 @@ fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails {
 
 /// Sends what is due and takes in one packet, if one comes before `deadline`.
 fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error } {
-    if c.retire_if_due() || c.renew_if_due(deadline)? { return }
+    if c.retire_if_due() { return }
+    let renewed = c.renew_if_due(deadline) catch {
+        e => {
+            if std.sys.Clock.now() >= deadline {
+                if e is .TimedOut || e is .Link { cause: .Closed } { return }
+                if e is .Link { cause: .Io { cause } } && cause.kind is .TimedOut { return }
+            }
+            fail e
+        }
+    }
+    if renewed { return }
     let wall = std.sys.Clock.wall()
     let until = std.num.min(deadline, c.renew_at)
     if (c.exchange.wake(wall) catch { _ => fail .NoRandomness }) is .Some(next) {
@@ -167,6 +177,7 @@ fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error 
     let asked = c.pinged > c.heard
     until = std.num.min(until, (if asked { c.pinged } else { c.heard }) + quiet)
     c.flush()?
+    if c.renew_at == 0 { return }
     let packet = c.link.receive(until) catch {
         cause => {
             c.reconnect(cause)?
@@ -258,14 +269,14 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net
     if o.transport is .MtProxy { address, secret } {
         let offset: i32 = if testing { 10_000 } else { 0 }
         if dc < 1 || dc >= 10_000 { fail .NoSuchCentre { dc } }
-        return telegore.net.Link.proxy_for(address, secret, dc + offset, budget) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.disguised_until(address, secret, dc + offset, deadline) catch { cause => fail .Link { cause } }
     }
     let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
     if o.transport is .WebSocket {
         return telegore.net.Link.websocket_until(address, deadline) catch { cause => fail .Link { cause } }
     }
     if o.transport is .Obfuscated {
-        return telegore.net.Link.disguised(address, [], 0, false, budget) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.disguised_until(address, [], 0, deadline) catch { cause => fail .Link { cause } }
     }
     telegore.net.Link.open_for(address, budget) catch { cause => fail .Link { cause } }
 }
