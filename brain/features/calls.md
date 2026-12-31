@@ -15,9 +15,11 @@ proxy address takes precedence over direct addresses. The greeting names the
 target data centre, adding 10,000 for a test account. A restored identity supplies
 the data centre and the choice of test or production servers.
 
-Reconnections, sign-in moves and file transfers keep the route. An invalid
-proxy secret fails before the connection opens. The [transport](../decisions/DEC-20261231-45f9b1-obfuscated-transport.md)
+Reconnections, sign-in moves and file transfers keep the route. An unsupported
+proxy secret format fails before the connection opens. The [transport](../decisions/DEC-20261231-45f9b1-obfuscated-transport.md)
 wraps the ordinary MTProto exchange and leaves its authentication checks in place.
+A failed write may have sent only part of a frame. The link then refuses further
+reads and writes. The client must reconnect before sending again.
 
 ## When something goes wrong
 
