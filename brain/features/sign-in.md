@@ -18,6 +18,16 @@ the program: `auth.SignUp` takes the `phone` and `hash` of the pending code.
 A program that must [pay for the code](https://core.telegram.org/api/auth) gets
 `Unsupported`.
 
+## With a phone that is signed in
+
+`sign_in_with_qr` gives a link to [draw as a QR code](../decisions/DEC-20261231-e83b15-qr-in-steps.md).
+The user scans it in Telegram, under Settings > Devices. `wait_for_scan` then answers
+like `sign_in`, or gives the next link when nobody scanned the last one within about
+half a minute. Accounts that are signed in already can be ruled out by their id.
+
+Show the link to the user only. Someone else who scans it signs this client in to an
+account of theirs.
+
 ## The password
 
 It never leaves the machine. The client [proves that it knows it](../decisions/DEC-20261230-9b27ce-password-proof.md)
@@ -40,6 +50,7 @@ is worth nothing.
 ## Sources
 
 - [src/client/sign_in.blood](../../src/client/sign_in.blood)
+- [src/client/qr.blood](../../src/client/qr.blood)
 - [src/client/password.blood](../../src/client/password.blood)
 - [src/client/identity.blood](../../src/client/identity.blood)
 - [examples/sign_in.blood](../../examples/sign_in.blood)

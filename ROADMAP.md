@@ -29,7 +29,8 @@ yardstick for complete.
 - [x] Moving to the data centre of the account.
 - [x] An identity as bytes, to store where the program likes.
 - [x] Signing out.
-- [ ] With a QR code shown to a phone that is signed in.
+- [x] With a QR code shown to a phone that is signed in.
+      _Decided: [the program draws it, step by step](brain/decisions/DEC-20261231-e83b15-qr-in-steps.md)._
 
 ## 2 - Files
 

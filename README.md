@@ -44,6 +44,16 @@ match client.sign_in(code, typed)? {
 let kept = client.identity().to_bytes()
 ```
 
+Or with a QR code, scanned by a phone that is signed in:
+
+```blood
+let step = client.sign_in_with_qr([])?
+while step is .Show { code } {
+    draw(code.link)
+    step = client.wait_for_scan(code)?
+}
+```
+
 A bot needs only `client.sign_in_bot(token)`. The whole program is in
 [examples/sign_in.blood](examples/sign_in.blood).
 
