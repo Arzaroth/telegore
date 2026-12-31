@@ -1,0 +1,171 @@
+namespace telegore
+
+fn start() -> Place { Place { pts: 10, qts: 5, date: 100, seq: 1, channels: std.BTreeMap.new() } }
+
+fn state(pts: i32, seq: i32) -> telegore.api.updates.State { telegore.api.updates.State { pts, qts: 5, date: 200, seq, unread_count: 0 } }
+
+fn came(pts: i32) -> telegore.api.Update { .NewMessage { message: said(pts, "m", .User { user_id: 7 }), pts, pts_count: 1 } }
+
+fn came_in_club(pts: i32) -> telegore.api.Update { .NewChannelMessage { message: said(pts, "c", .Channel { channel_id: 9 }), pts, pts_count: 1 } }
+
+fn boxed(updates: Vec<telegore.api.Update>, seq: i32) -> telegore.api.Updates { .Updates { updates: updates.clone(), users: [anna()], chats: [club()], date: 100 + seq, seq } }
+
+/// The numbers of the messages that are ready, with -1 for what was lost and 0 for the rest.
+priv fn ready(mut f: Feed) -> Vec<i32> {
+    let out: Vec<i32> = []
+    while f.pop() is .Some(item) { out.push(if item.lost { -1 } else if item.update is .Some(u) { number_of(u) } else { 0 }) }
+    out
+}
+
+fn number_of(u: telegore.api.Update) -> i32 {
+    match u {
+        .NewMessage { message, .. } | .NewChannelMessage { message, .. } => id_of(message)
+        _ => 0
+    }
+}
+
+test "updates come out in order and once" {
+    let f = Feed.from(start())
+    f.take(boxed([came(12), came(11)], 0), 0)
+    assert ready(mut f) == [11, 12]
+    f.take(boxed([came(12)], 0), 0)
+    f.take(boxed([came(14)], 0), 0)
+    assert ready(mut f).is_empty() && f.ripe(GAP_NS - 1).is_none() && f.ripe(GAP_NS) == .Some(ACCOUNT) && f.wake() == GAP_NS
+    f.take(.UpdateShort { update: came(13), date: 0 }, 1)
+    assert ready(mut f) == [13, 14] && f.wake() == std.u64.MAX && f.given.pts == 14
+}
+
+test "the place is where the program is, not where the network is" {
+    let f = Feed.from(start())
+    f.take(boxed([came(11), came(12), .Config], 2), 0)
+    assert f.given == start() && f.seen.pts == 12 && f.seen.seq == 2
+    let _ = f.pop()
+    assert f.given.pts == 10
+    let _ = f.pop()
+    assert f.given.pts == 11 && f.given.seq == 1
+    let _ = f.pop()
+    assert f.given.pts == 12 && f.given.seq == 2 && f.given.date == 102 && f.pop().is_none()
+}
+
+test "what is missing is filled in, and what was there already is not repeated" {
+    let f = Feed.from(start())
+    f.take(boxed([came(13), came(15)], 0), 0)
+    let part = telegore.api.updates.Difference.Slice { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [.Service { random_id: 1, chat_id: 1, date: 0, bytes: [] }], other_updates: [.Config], chats: [], users: [], intermediate_state: state(11, 1) }
+    f.fill(part, GAP_NS)
+    assert ready(mut f) == [11, 0, 0] && f.ripe(GAP_NS) == .Some(ACCOUNT) && f.given.date == 200
+    f.fill(.Difference { new_messages: [said(12, "", .User { user_id: 7 }), said(13, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(13, 1) }, GAP_NS)
+    assert ready(mut f) == [12, 13] && f.ripe(GAP_NS).is_none() && f.ripe(2 * GAP_NS) == .Some(ACCOUNT)
+    f.fill(.Empty { date: 300, seq: 1 }, 2 * GAP_NS)
+    assert ready(mut f) == [15] && f.given.pts == 15 && f.given.date == 300 && f.ripe(3 * GAP_NS).is_none() && f.ripe(3 * GAP_NS + SILENCE_NS) == .Some(ACCOUNT)
+}
+
+test "what Telegram dropped is said once" {
+    let f = Feed.from(start())
+    f.take(.TooLong, 0)
+    assert f.ripe(0) == .Some(ACCOUNT)
+    f.fill(.TooLong { pts: 500 }, 0)
+    assert f.ripe(0) == .Some(ACCOUNT) && f.given.pts == 10 && ready(mut f) == [-1] && f.given.pts == 500
+}
+
+test "containers are opened in order" {
+    let f = Feed.from(start())
+    f.take(boxed([came(13)], 4), 0)
+    f.take(.Combined { updates: [came(12)], users: [], chats: [], date: 5, seq_start: 3, seq: 3 }, 0)
+    assert ready(mut f).is_empty() && f.ripe(GAP_NS) == .Some(ACCOUNT)
+    f.take(boxed([came(11)], 2), 0)
+    assert ready(mut f) == [11, 12, 13] && f.seen.seq == 4 && f.wake() == std.u64.MAX
+    f.take(boxed([.Config], 4), 0)
+    assert ready(mut f).is_empty()
+    f.take(boxed([came(14)], 6), 0)
+    f.take(boxed([came(15)], 7), 0)
+    f.take(boxed([came(15)], 7), 0)
+    f.fill(.Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(13, 4) }, 9)
+    assert f.ripe(9 + GAP_NS) == .Some(ACCOUNT)
+    f.fill(.Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [], state: state(14, 6) }, 9)
+    assert ready(mut f) == [15] && f.seen.seq == 7
+    f.take(boxed([came(16)], 9), 0)
+    f.fill(.Empty { date: 1, seq: 7 }, 9)
+    assert ready(mut f) == [16] && f.seen.seq == 9
+}
+
+test "a channel counts on its own" {
+    let f = Feed.from(start())
+    f.take(boxed([came_in_club(100), came_in_club(101), came(11)], 0), 0)
+    assert ready(mut f) == [11, 100, 101] && f.given.channels.get_cloned(9) == .Some(101)
+    f.take(boxed([came_in_club(104)], 0), 0)
+    f.take(boxed([came(12)], 0), 0)
+    assert ready(mut f) == [12] && f.ripe(GAP_NS) == .Some(9)
+    f.fill_channel(9, .ChannelDifference { final: false, pts: 102, new_messages: [said(102, "", .Channel { channel_id: 9 })], other_updates: [.Config], chats: [], users: [] }, 0)
+    assert ready(mut f) == [102, 0] && f.ripe(0) == .Some(9)
+    f.fill_channel(9, .ChannelDifference { final: true, pts: 103, new_messages: [], other_updates: [], chats: [], users: [] }, 0)
+    assert ready(mut f) == [104] && f.ripe(GAP_NS).is_none()
+    f.take(boxed([came_in_club(108)], 0), 0)
+    f.fill_channel(9, .Empty { final: true, pts: 105 }, 0)
+    assert ready(mut f) == [108] && f.given.channels.get_cloned(9) == .Some(108)
+}
+
+priv fn dialog(pts: Option<i32>) -> telegore.api.Dialog {
+    .Dialog { peer: .Channel { channel_id: 9 }, top_message: 1, read_inbox_max_id: 0, read_outbox_max_id: 0, unread_count: 0, unread_mentions_count: 0, unread_reactions_count: 0, unread_poll_votes_count: 0, notify_settings: telegore.api.PeerNotifySettings {}, pts }
+}
+
+test "a channel with too much to say is started over" {
+    let f = Feed.from(start())
+    let much = telegore.api.Update.ChannelTooLong { channel_id: 9, pts: .Some(50) }
+    f.take(boxed([.ChannelTooLong { channel_id: 9 }, much.clone()], 0), 0)
+    assert ready(mut f).len() == 2 && f.given.channels.get_cloned(9) == .Some(50)
+    f.take(boxed([much], 0), 0)
+    assert ready(mut f).is_empty() && f.ripe(0) == .Some(9)
+    f.take(boxed([came_in_club(95)], 0), 0)
+    f.fill_channel(9, .TooLong { final: true, dialog: dialog(.Some(90)), messages: [], chats: [], users: [] }, 0)
+    assert f.pop() is .Some(item) && item.update == .Some(.ChannelTooLong { channel_id: 9, pts: .Some(90) }) && f.ripe(GAP_NS) == .Some(9)
+    f.fill_channel(9, .TooLong { final: true, dialog: dialog(.None), messages: [], chats: [], users: [] }, 0)
+    assert f.seen.channels.get_cloned(9).is_none() && f.given.channels.get_cloned(9).is_none() && f.wake() == std.u64.MAX && ready(mut f).is_empty()
+}
+
+test "short messages become whole ones" {
+    let f = Feed.from(start())
+    f.take(.UpdateShortMessage { out: true, id: 11, user_id: 7, message: "hi", pts: 11, pts_count: 1, date: 3 }, 0)
+    f.take(.UpdateShortChatMessage { id: 12, from_id: 7, chat_id: 5, message: "ho", pts: 12, pts_count: 1, date: 3 }, 0)
+    f.take(.UpdateShortSentMessage { id: 13, pts: 13, pts_count: 1, date: 3 }, 0)
+    assert f.pop() is .Some(a) && a.update is .Some(.NewMessage { message: .Message { out, peer_id: .User { user_id }, message, .. }, .. }) && out && user_id == 7 && message == "hi"
+    assert f.pop() is .Some(b) && b.update is .Some(.NewMessage { message: .Message { from_id: .Some(.User { user_id }), peer_id: .Chat { chat_id }, .. }, .. }) && user_id == 7 && chat_id == 5
+    assert f.pop().is_none()
+}
+
+test "every kind of update has its lane" {
+    let club_peer = telegore.api.Peer.Channel { channel_id: 9 }
+    assert turn_of(.ReadChannelInbox { channel_id: 9, max_id: 1, still_unread_count: 0, pts: 7 }) == .Some((9, 7, 0)) && turn_of(.DeleteChannelMessages { channel_id: 9, messages: [], pts: 7, pts_count: 2 }) == .Some((9, 7, 2))
+    assert turn_of(.BotStopped { user_id: 1, date: 0, stopped: true, qts: 3 }) == .Some((SECRET, 3, 1)) && turn_of(.BotStopped { user_id: 1, date: 0, stopped: true, qts: 0 }).is_none()
+    assert turn_of(.MessageWidgetData { peer: club_peer, msg_id: 1, pts: 7, pts_count: 1 }) == .Some((9, 7, 1)) && turn_of(.MessageWidgetData { peer: .Chat { chat_id: 5 }, msg_id: 1, pts: 7, pts_count: 1 }) == .Some((ACCOUNT, 7, 1))
+    assert turn_of(.NewChannelMessage { message: .Empty { id: 1 }, pts: 7, pts_count: 1 }).is_none() && turn_of(.Config).is_none()
+}
+
+test "whatever the order, everything arrives once and in turn" {
+    let random: u64 = 11
+    for _ in 0..300 {
+        let left: Vec<i32> = []
+        for n in 11..31 { left.push(n.to_i32()) }
+        let f = Feed.from(start())
+        let got: Vec<i32> = []
+        while !left.is_empty() {
+            random = (random * 48271) % 2147483647
+            let n = left[random % left.len()]
+            left = left.filter { m => m != n }
+            f.take(boxed([came(n)], 0), 0)
+            if random % 3 == 0 { f.take(boxed([came(n)], 0), 0) }
+            for r in ready(mut f) { got.push(r) }
+        }
+        let want: Vec<i32> = []
+        for n in 11..31 { want.push(n.to_i32()) }
+        assert got == want && f.given.pts == 30 && f.wake() == std.u64.MAX
+    }
+}
+
+test "a place survives as bytes" {
+    let p = start()
+    p.channels.insert(9, 100)
+    p.channels.insert(1_000_000_000_001, -3)
+    let kept = p.to_bytes()
+    assert Place.from_bytes(kept) == .Some(p) && Place.from_bytes(start().to_bytes()) == .Some(start())
+    assert Place.from_bytes(kept[..kept.len() - 1]).is_none() && Place.from_bytes([]).is_none() && Place.from_bytes(b"nonsense that is long enough to be one..").is_none()
+}

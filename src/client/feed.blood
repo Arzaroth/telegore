@@ -1,0 +1,395 @@
+namespace telegore
+
+/// Telegram counts what happens in lanes: one for people and small groups, one for secret chats and
+/// bots, and one for each channel, under its number. Containers of updates are counted as well.
+const ACCOUNT: i64 = 0
+const SECRET: i64 = -1
+const CONTAINERS: i64 = -2
+/// Not a lane: when to ask about all of the above, whether or not anything seems to be missing.
+const ASK: i64 = -3
+
+const GAP_NS: u64 = 500_000_000
+const SILENCE_NS: u64 = 900_000_000_000
+const RETRY_NS: u64 = 5_000_000_000
+
+/// Puts updates in order and says when some are missing. It asks for nothing itself.
+struct Feed {
+    following: bool = false
+    /// What arrived, and what the program took.
+    seen: Place
+    given: Place
+    ready: std.VecDeque<Item>
+    waiting: Vec<Waiting> = []
+    held: Vec<Container> = []
+    /// When to ask Telegram for the rest of a lane.
+    due: std.BTreeMap<i64, u64>
+}
+
+/// Something for the program, and how far it is once it has it.
+struct Item {
+    update: Option<telegore.api.Update> = .None
+    /// Telegram dropped what happened before.
+    lost: bool = false
+    mark: Mark = .Nothing
+}
+
+enum Mark {
+    Nothing
+    Lane { lane: i64, at: i32 }
+    Container { seq: i32, date: i32 }
+    All { state: telegore.api.updates.State }
+}
+
+/// An update that came before one that goes first.
+struct Waiting {
+    lane: i64
+    at: i32
+    count: i32
+    update: Option<telegore.api.Update>
+}
+
+struct Container {
+    updates: Vec<telegore.api.Update>
+    start: i32
+    seq: i32
+    date: i32
+}
+
+fn Feed.idle() -> Feed { Feed.from(Place.of(telegore.api.updates.State { pts: 0, qts: 0, date: 0, seq: 0, unread_count: 0 })) }
+
+fn Feed.from(place: Place) -> Feed { Feed { seen: place.clone(), given: place.clone(), ready: std.VecDeque.new(), due: std.BTreeMap.new() } }
+
+/// Takes what Telegram says, asked or not. `now` is the monotonic clock.
+fn Feed.take(mut f: Feed, updates: telegore.api.Updates, now: u64) {
+    match updates {
+        .TooLong => f.hurry(ASK, now)
+        .UpdateShortSentMessage { .. } => {}
+        .UpdateShort { update, .. } => f.apply([update.clone()], now)
+        .UpdateShortMessage { out, mentioned, media_unread, silent, id, user_id, message, pts, pts_count, date, fwd_from, via_bot_id, reply_to, entities, ttl_period } => {
+            let whole = telegore.api.Message.Message { out, mentioned, media_unread, silent, id, peer_id: .User { user_id }, fwd_from: fwd_from.clone(), via_bot_id, reply_to: reply_to.clone(), date, message: message.clone(), entities: entities.clone(), ttl_period }
+            f.apply([.NewMessage { message: whole, pts, pts_count }], now)
+        }
+        .UpdateShortChatMessage { out, mentioned, media_unread, silent, id, from_id, chat_id, message, pts, pts_count, date, fwd_from, via_bot_id, reply_to, entities, ttl_period } => {
+            let whole = telegore.api.Message.Message { out, mentioned, media_unread, silent, id, from_id: .Some(.User { user_id: from_id }), peer_id: .Chat { chat_id }, fwd_from: fwd_from.clone(), via_bot_id, reply_to: reply_to.clone(), date, message: message.clone(), entities: entities.clone(), ttl_period }
+            f.apply([.NewMessage { message: whole, pts, pts_count }], now)
+        }
+        .Combined { updates: list, date, seq_start, seq, .. } => f.open(Container { updates: list.clone(), start: seq_start, seq, date }, now)
+        .Updates { updates: list, date, seq, .. } => f.open(Container { updates: list.clone(), start: seq, seq, date }, now)
+    }
+}
+
+priv fn Feed.open(mut f: Feed, c: Container, now: u64) {
+    if c.start != 0 && c.start.to_i64() > f.seen.seq.to_i64() + 1 {
+        f.held.push(c.clone())
+        f.hurry(CONTAINERS, now + GAP_NS)
+        return
+    }
+    if c.start != 0 && c.start <= f.seen.seq { return }
+    f.apply(c.updates, now)
+    if c.seq == 0 { return }
+    f.count_to(c.seq, c.date)
+    f.open_held(now)
+}
+
+/// Opens the containers whose turn it is, and drops those that came twice.
+priv fn Feed.open_held(mut f: Feed, now: u64) {
+    if f.held.is_empty() {
+        let _ = f.due.remove(CONTAINERS)
+        return
+    }
+    let held = std.mem.take(mut f.held)
+    held.sort_by() { a, b => a.start.cmp(b.start) }
+    for c in held {
+        if c.start.to_i64() > f.seen.seq.to_i64() + 1 {
+            f.held.push(c.clone())
+            continue
+        }
+        if c.start <= f.seen.seq { continue }
+        f.apply(c.updates, now)
+        f.count_to(c.seq, c.date)
+    }
+    if f.held.is_empty() { let _ = f.due.remove(CONTAINERS) }
+}
+
+priv fn Feed.count_to(mut f: Feed, seq: i32, date: i32) {
+    f.seen.seq = seq
+    f.seen.date = date
+    f.put(Item { mark: .Container { seq, date } })
+}
+
+priv fn Feed.apply(mut f: Feed, updates: Vec<telegore.api.Update>, now: u64) {
+    let counted: Vec<Waiting> = []
+    for u in updates {
+        if u is .MessageID { .. } { continue }
+        if u is .ChannelTooLong { channel_id, pts, .. } {
+            f.skip(channel_id, pts, u, now)
+        } else if turn_of(u) is .Some((lane, at, count)) {
+            counted.push(Waiting { lane, at, count, update: .Some(u.clone()) })
+        } else {
+            f.put(Item { update: .Some(u.clone()) })
+        }
+    }
+    counted.sort_by() { a, b => a.before().cmp(b.before()) }
+    for w in counted { f.accept(w, now) }
+}
+
+/// Telegram has too much to say about a channel. Asks for it when the channel is known, and tells
+/// the program otherwise.
+priv fn Feed.skip(mut f: Feed, channel: i64, pts: Option<i32>, update: telegore.api.Update, now: u64) {
+    if f.seen.channels.contains(channel) {
+        f.hurry(channel, now)
+    } else if pts is .Some(at) {
+        f.reach(channel, at, .Some(update.clone()))
+    } else {
+        f.put(Item { update: .Some(update.clone()) })
+    }
+}
+
+priv fn Waiting.before(w: Waiting) -> i64 { w.at.to_i64() - w.count.to_i64() }
+
+/// Takes one update when it is its turn. One that comes early waits, and one that came before is
+/// dropped.
+fn Feed.accept(mut f: Feed, w: Waiting, now: u64) {
+    let .Some(here) = f.reached(w.lane) else {
+        f.reach(w.lane, w.at, w.update)
+        return
+    }
+    if w.before() < here.to_i64() { return }
+    if w.before() == here.to_i64() {
+        f.reach(w.lane, w.at, w.update)
+        f.let_in(w.lane)
+        return
+    }
+    f.waiting.push(w.clone())
+    f.hurry(w.lane, now + GAP_NS)
+}
+
+/// How far a lane is. Nothing for a channel that was never seen.
+priv fn Feed.reached(f: Feed, lane: i64) -> Option<i32> {
+    if lane == ACCOUNT { return .Some(f.seen.pts) }
+    if lane == SECRET { return .Some(f.seen.qts) }
+    f.seen.channels.get_cloned(lane)
+}
+
+priv fn Feed.reach(mut f: Feed, lane: i64, at: i32, update: Option<telegore.api.Update>) {
+    let mark = Mark.Lane { lane, at }
+    f.seen.advance(mark)
+    f.put(Item { update: update.clone(), mark })
+}
+
+/// Lets in what waited for its turn.
+priv fn Feed.let_in(mut f: Feed, lane: i64) {
+    let mine: Vec<Waiting> = []
+    let others: Vec<Waiting> = []
+    for w in std.mem.take(mut f.waiting) {
+        if w.lane == lane { mine.push(w.clone()) } else { others.push(w.clone()) }
+    }
+    mine.sort_by() { a, b => a.before().cmp(b.before()) }
+    f.waiting = others
+    let waits = false
+    for w in mine {
+        let here = (f.reached(lane) ?? w.at).to_i64()
+        if w.before() > here {
+            f.waiting.push(w.clone())
+            waits = true
+        } else if w.before() == here {
+            f.reach(lane, w.at, w.update)
+        }
+    }
+    if !waits { let _ = f.due.remove(lane) }
+}
+
+/// Stops waiting for what goes before, in one lane.
+fn Feed.give_in(mut f: Feed, lane: i64) {
+    let _ = f.due.remove(lane)
+    let mine: Vec<Waiting> = []
+    let others: Vec<Waiting> = []
+    for w in std.mem.take(mut f.waiting) {
+        if w.lane == lane { mine.push(w.clone()) } else { others.push(w.clone()) }
+    }
+    f.waiting = others
+    mine.sort_by() { a, b => a.before().cmp(b.before()) }
+    for w in mine { f.reach(lane, w.at, w.update) }
+}
+
+fn Feed.forget(mut f: Feed, channel: i64) {
+    f.waiting = f.waiting.filter { w => w.lane != channel }
+    let _ = f.due.remove(channel)
+    let _ = f.seen.channels.remove(channel)
+    let _ = f.given.channels.remove(channel)
+}
+
+fn Feed.hurry(mut f: Feed, lane: i64, when: u64) {
+    if f.due.get_cloned(lane) is .Some(sooner) && sooner <= when { return }
+    f.due.insert(lane, when)
+}
+
+/// Asks again later, after Telegram could not answer.
+fn Feed.postpone(mut f: Feed, lane: i64, now: u64) {
+    for l in lanes_with(lane) { let _ = f.due.remove(l) }
+    f.due.insert(if lane <= ACCOUNT { ASK } else { lane }, now + RETRY_NS)
+}
+
+/// Those below the channels are asked for together.
+priv fn lanes_with(lane: i64) -> Vec<i64> { if lane <= ACCOUNT { [ACCOUNT, SECRET, CONTAINERS, ASK] } else { [lane] } }
+
+/// A lane to ask Telegram about now.
+fn Feed.ripe(f: Feed, now: u64) -> Option<i64> {
+    let found: Option<i64> = .None
+    f.due.for_each() { lane, when => if when <= now && found.is_none() { found = .Some(if lane < ACCOUNT { ACCOUNT } else { lane }) } }
+    found
+}
+
+/// When the next lane is ripe.
+fn Feed.wake(f: Feed) -> u64 {
+    let first = std.u64.MAX
+    f.due.for_each() { lane, when => if when < first { first = when } }
+    first
+}
+
+/// Takes what Telegram says was missing in the account.
+fn Feed.fill(mut f: Feed, difference: telegore.api.updates.Difference, now: u64) {
+    for lane in lanes_with(ACCOUNT) { let _ = f.due.remove(lane) }
+    match difference {
+        .Empty { date, seq } => {
+            f.count_to(seq, date)
+            f.give_in(ACCOUNT)
+            f.give_in(SECRET)
+            for c in std.mem.take(mut f.held) {
+                f.apply(c.updates, now)
+                if c.seq > f.seen.seq { f.count_to(c.seq, c.date) }
+            }
+        }
+        .TooLong { pts } => {
+            f.seen.pts = pts
+            f.put(Item { lost: true, mark: .Lane { lane: ACCOUNT, at: pts } })
+            f.hurry(ASK, now)
+        }
+        .Difference { new_messages, new_encrypted_messages, other_updates, state, .. } => {
+            f.arrive(new_messages, new_encrypted_messages, other_updates, state, now)
+            f.catch_on(now)
+        }
+        .Slice { new_messages, new_encrypted_messages, other_updates, intermediate_state, .. } => {
+            f.arrive(new_messages, new_encrypted_messages, other_updates, intermediate_state, now)
+            f.hurry(ASK, now)
+        }
+    }
+    f.hurry(ASK, now + SILENCE_NS)
+}
+
+/// Goes on with what waited while Telegram was asked.
+priv fn Feed.catch_on(mut f: Feed, now: u64) {
+    f.let_in(ACCOUNT)
+    f.let_in(SECRET)
+    f.open_held(now)
+    for w in f.waiting.clone() {
+        if w.lane <= ACCOUNT { f.hurry(w.lane, now + GAP_NS) }
+    }
+    if !f.held.is_empty() { f.hurry(CONTAINERS, now + GAP_NS) }
+}
+
+priv fn Feed.arrive(mut f: Feed, messages: Vec<telegore.api.Message>, secrets: Vec<telegore.api.EncryptedMessage>, others: Vec<telegore.api.Update>, state: telegore.api.updates.State, now: u64) {
+    let mine: Vec<telegore.api.Update> = []
+    let of_channels: Vec<telegore.api.Update> = []
+    for message in messages { mine.push(.NewMessage { message: message.clone(), pts: state.pts, pts_count: 0 }) }
+    for message in secrets { mine.push(.NewEncryptedMessage { message: message.clone(), qts: state.qts }) }
+    for u in others {
+        let elsewhere = u is .ChannelTooLong { .. } || (turn_of(u) is .Some((lane, _, _)) && lane > ACCOUNT)
+        if elsewhere { of_channels.push(u.clone()) } else { mine.push(u.clone()) }
+    }
+    f.seen.advance(.All { state: state.clone() })
+    f.put_all(mine, .All { state: state.clone() })
+    f.apply(of_channels, now)
+}
+
+/// Takes what Telegram says was missing in a channel.
+fn Feed.fill_channel(mut f: Feed, channel: i64, difference: telegore.api.updates.ChannelDifference, now: u64) {
+    let _ = f.due.remove(channel)
+    match difference {
+        .Empty { pts, .. } => {
+            f.reach(channel, pts, .None)
+            f.give_in(channel)
+        }
+        .TooLong { dialog, .. } => {
+            let .Dialog { pts: .Some(pts), .. } = dialog else {
+                f.forget(channel)
+                return
+            }
+            f.reach(channel, pts, .Some(.ChannelTooLong { channel_id: channel, pts: .Some(pts) }))
+            f.let_in(channel)
+        }
+        .ChannelDifference { final, pts, new_messages, other_updates, .. } => {
+            let mine: Vec<telegore.api.Update> = []
+            for message in new_messages { mine.push(.NewChannelMessage { message: message.clone(), pts, pts_count: 0 }) }
+            for u in other_updates { mine.push(u.clone()) }
+            let mark = Mark.Lane { lane: channel, at: pts }
+            f.seen.advance(mark)
+            f.put_all(mine, mark)
+            f.let_in(channel)
+            if !final { f.hurry(channel, now) }
+        }
+    }
+    for w in f.waiting.clone() {
+        if w.lane == channel { f.hurry(channel, now + GAP_NS) }
+    }
+}
+
+priv fn Feed.put_all(mut f: Feed, updates: Vec<telegore.api.Update>, mark: Mark) {
+    if updates.is_empty() { f.put(Item { mark: mark.clone() }) }
+    for i in 0..updates.len() { f.put(Item { update: .Some(updates[i].clone()), mark: if i + 1 == updates.len() { mark.clone() } else { .Nothing } }) }
+}
+
+priv fn Feed.put(mut f: Feed, item: Item) {
+    if f.ready.is_empty() && item.update.is_none() && !item.lost {
+        f.given.advance(item.mark)
+    } else {
+        f.ready.push_back(item.clone())
+    }
+}
+
+/// The next thing for the program.
+fn Feed.pop(mut f: Feed) -> Option<Item> {
+    let .Some(item) = f.ready.pop_front() else { return .None }
+    f.given.advance(item.mark)
+    loop {
+        let .Some(next) = f.ready.front() else { break }
+        if next.update.is_some() || next.lost { break }
+        let mark = next.mark.clone()
+        let _ = f.ready.pop_front()
+        f.given.advance(mark)
+    }
+    .Some(item)
+}
+
+priv fn Place.advance(mut p: Place, mark: Mark) {
+    match mark {
+        .Nothing => {}
+        .Lane { lane, at } => if lane == ACCOUNT { p.pts = at } else if lane == SECRET { p.qts = at } else { p.channels.insert(lane, at) }
+        .Container { seq, date } => {
+            p.seq = seq
+            p.date = date
+        }
+        .All { state } => {
+            p.pts = state.pts
+            p.qts = state.qts
+            p.date = state.date
+            p.seq = state.seq
+        }
+    }
+}
+
+/// The lane of an update, how far it goes there, and how much it counts for.
+fn turn_of(update: telegore.api.Update) -> Option<(i64, i32, i32)> {
+    match update {
+        .NewMessage { pts, pts_count, .. } | .DeleteMessages { pts, pts_count, .. } | .ReadHistoryInbox { pts, pts_count, .. } | .ReadHistoryOutbox { pts, pts_count, .. } | .WebPage { pts, pts_count, .. }
+        | .ReadMessagesContents { pts, pts_count, .. } | .EditMessage { pts, pts_count, .. } | .FolderPeers { pts, pts_count, .. } | .PinnedMessages { pts, pts_count, .. } => .Some((ACCOUNT, pts, pts_count))
+        .NewChannelMessage { message, pts, pts_count } | .EditChannelMessage { message, pts, pts_count } => if place_of(message) is .Some(.Channel { channel_id }) { .Some((channel_id, pts, pts_count)) } else { .None }
+        .DeleteChannelMessages { channel_id, pts, pts_count, .. } | .ChannelWebPage { channel_id, pts, pts_count, .. } | .PinnedChannelMessages { channel_id, pts, pts_count, .. } => .Some((channel_id, pts, pts_count))
+        .ReadChannelInbox { channel_id, pts, .. } => .Some((channel_id, pts, 0))
+        .MessageWidgetData { peer, pts, pts_count, .. } => if peer is .Channel { channel_id } { .Some((channel_id, pts, pts_count)) } else { .Some((ACCOUNT, pts, pts_count)) }
+        .NewEncryptedMessage { qts, .. } | .MessagePollVote { qts, .. } | .ChatParticipant { qts, .. } | .ChannelParticipant { qts, .. } | .BotStopped { qts, .. } | .BotChatInviteRequester { qts, .. } | .BotChatBoost { qts, .. }
+        | .BotMessageReaction { qts, .. } | .BotMessageReactions { qts, .. } | .BotBusinessConnect { qts, .. } | .BotNewBusinessMessage { qts, .. } | .BotEditBusinessMessage { qts, .. } | .BotDeleteBusinessMessage { qts, .. }
+        | .BotPurchasedPaidMedia { qts, .. } | .ManagedBot { qts, .. } | .BotGuestChatQuery { qts, .. } | .BotStarsSubscription { qts, .. } => if qts == 0 { .None } else { .Some((SECRET, qts, 1)) }
+        _ => .None
+    }
+}
