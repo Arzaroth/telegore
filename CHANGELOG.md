@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Select obfuscated TCP or MTProxy in `Options.transport`. Direct TCP remains the
+  default. MTProxy accepts 16-byte secrets and the padded 0xdd format.
+- Low-level callers of `Link.send` now need a mutable link and `std.sys.Random`.
+  Programs using `Client` already provide the required services.
+
 ## 0.1.0 - 2026-12-31
 
 This first release is unaudited. Try it with an account you can lose. It uses direct

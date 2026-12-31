@@ -7,7 +7,7 @@ Each part knows only the ones below it.
 | `src/client/` | connects, calls, waits, reconnects, moves files, sends and reads messages, follows updates | yes |
 | `src/format/` | turns Markdown and HTML into Telegram's text and back | no |
 | `src/api/` | the types and methods of Telegram, generated | no |
-| `src/net/` | frames packets on a TCP connection | yes |
+| `src/net/` | frames TCP packets and handles obfuscation and MTProxy | yes |
 | `src/mtproto/` | agrees on a key, seals packets, tracks unanswered calls | only asks for random bytes |
 | `src/tl/` | writes and reads values as bytes | no |
 | `src/crypto/` | AES-256, 2048-bit numbers, RSA padding, factoring | only asks for random bytes |
@@ -32,4 +32,5 @@ compile.
 - [src/client/client.blood](../../src/client/client.blood), the only code that waits
 - [src/mtproto/exchange.blood](../../src/mtproto/exchange.blood), the protocol seen from the client
 - [src/net/link.blood](../../src/net/link.blood), packets on a socket
+- [src/net/obfuscated.blood](../../src/net/obfuscated.blood), the greeting and streams for each direction
 - [package.blood](../../package.blood), what the library may touch
