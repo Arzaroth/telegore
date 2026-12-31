@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Save pending requests, acceptances and active secret chats as encrypted
+  snapshots. Restore queues and in-progress key exchanges after a restart.
+  The application supplies a storage key and tracks the latest revision.
+
 - Secret chats can rotate keys in both directions. Call `Chat.next_rekey`
   on a timer and after sends and deliveries. Keep returned calls for retries.
   The replay cache now includes encrypted replacements for deleted text.
