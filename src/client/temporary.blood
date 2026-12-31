@@ -1,0 +1,69 @@
+namespace telegore
+
+const KEY_LIFETIME: i32 = 86_400
+
+fn start_session(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, agreed: telegore.mtproto.Agreed, now: std.time.Timestamp) -> (telegore.mtproto.Session, u64) needs { Network } fails { Error } {
+    if o.temporary_keys { return temporary_session(mut link, dc, testing, trusted, o, agreed.key)? }
+    let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
+    (session, FOREVER)
+}
+
+fn Client.renew_if_due(mut c: Client) -> bool needs { Network } fails { Error } {
+    if !c.options.temporary_keys || std.sys.Clock.now() < c.renew_at { return false }
+    let fresh = open(c.options, c.identity.dc, c.identity.testing)?
+    errdefer telegore.net.Link.close(move fresh)
+    let (session, renew_at) = temporary_session(mut fresh, c.identity.dc, c.identity.testing, c.trusted, c.options, c.identity.key)?
+    c.exchange.rotated(session)
+    c.renew_at = renew_at
+    c.heard = std.sys.Clock.now()
+    c.pinged = 0
+    let old = std.mem.replace(mut c.link, move fresh)
+    telegore.net.Link.close(move old)
+    true
+}
+
+priv fn temporary_session(mut link: telegore.net.Link, dc: i32, testing: bool, trusted: Vec<telegore.crypto.RsaKey>, o: Options, permanent: telegore.mtproto.AuthKey) -> (telegore.mtproto.Session, u64) needs { Network } fails { Error } {
+    let start = std.sys.Clock.now()
+    let temp = shake_hands(mut link, dc, testing, trusted, o, true)?
+    let expires = temp.server_time.to_i64() + KEY_LIFETIME.to_i64()
+    if expires > 2_147_483_647 || temp.server_time <= 0 || temp.key.id == permanent.id { fail .BindingFailed }
+    let session = telegore.mtproto.Session.new(temp, std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
+    let renew_at = start + (KEY_LIFETIME.to_u64() - 60) * NS_PER_SECOND
+    let deadline = std.num.min(renew_at, std.sys.Clock.now() + o.timeout_seconds * NS_PER_SECOND)
+    bind_key(mut link, mut session, permanent, expires.to_i32(), deadline)?
+    (session, renew_at)
+}
+
+priv fn bind_key(mut link: telegore.net.Link, mut session: telegore.mtproto.Session, permanent: telegore.mtproto.AuthKey, expires: i32, deadline: u64) needs { Network } fails { Error } {
+    let retried = false
+    for _ in 0..HANDSHAKES {
+        let sent = session.bind_temporary(std.sys.Clock.wall(), permanent, expires) catch { _ => fail .NoRandomness }
+        link.send(sent.packet) catch { cause => fail .Link { cause } }
+        let resend = false
+        while !resend {
+            if std.sys.Clock.now() >= deadline { fail .TimedOut }
+            let .Some(packet) = link.receive(deadline) catch { cause => fail .Link { cause } } else { fail .TimedOut }
+            let events = session.receive(std.sys.Clock.wall(), packet) catch { cause => fail .Exchange { cause: .Packet { cause } } }
+            for event in events {
+                match event {
+                    .Answer { request, body } if request == sent.message => {
+                        let wire = telegore.tl.Reader.new(body)
+                        let bound = telegore.tl.read_last<bool>(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
+                        if !bound { fail .BindingFailed }
+                        return
+                    }
+                    .Refused { request, code, reason } if request == sent.message => {
+                        if !retried && reason == "ENCRYPTED_MESSAGE_INVALID" {
+                            retried = true
+                            resend = true
+                        } else { fail .Refused { code, reason: reason.clone() } }
+                    }
+                    .Rejected { message, code } if message == sent.message => fail .Exchange { cause: .Rejected { code } }
+                    .Resend { message } if message == sent.message => resend = true
+                    _ => {}
+                }
+            }
+        }
+    }
+    fail .BindingFailed
+}
