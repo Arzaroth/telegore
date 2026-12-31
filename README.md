@@ -10,8 +10,8 @@ method of Telegram's API.
 moderate groups and follow updates across restarts. The typed API covers layer 238.
 
 The 0.1.0 release uses direct TCP and long-lived keys. The development branch
-also supports obfuscated TCP and MTProxy. WebSocket, temporary keys and secret
-chats are still on the [roadmap](ROADMAP.md).
+also supports obfuscated TCP, MTProxy and plain WebSocket. Temporary keys and
+secret chats are still on the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -117,6 +117,11 @@ A 16-byte secret selects intermediate framing. A seventeenth byte at the start,
 `0xdd`, selects padded intermediate. Other formats, including fake TLS, are
 rejected. The client never switches to a direct connection if the proxy fails.
 Keep the secret private. A proxy can observe your address and traffic patterns.
+
+Set `Options.transport` to `.WebSocket` for Telegram’s binary WebSocket transport
+over port 80. The HTTP upgrade is visible on the network. The MTProto exchange
+uses the same authentication and encryption as TCP. An explicit `address` keeps
+its port. This mode supports `ws://` only. It cannot connect to a `wss://` endpoint.
 
 ## Why trust it
 

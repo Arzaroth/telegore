@@ -15,6 +15,13 @@ proxy address takes precedence over direct addresses. The greeting names the
 target data centre, adding 10,000 for a test account. A restored identity supplies
 the data centre and the choice of test or production servers.
 
+With `.WebSocket` the client asks for the binary subprotocol at `/apiws` over
+plain HTTP. The built-in addresses use port 80. A supplied address or data centre
+keeps its port. The client checks the response before sending the obfuscation
+greeting. A packet can span several frames, and a frame can carry several packets.
+[Control frames](../decisions/DEC-20261231-919a6d-websocket.md) stay outside the
+MTProto stream. The upgrade has a ten-second deadline and an 8 KiB header limit.
+
 Reconnections, sign-in moves and file transfers keep the route. An unsupported
 proxy secret format fails before the connection opens. The [transport](../decisions/DEC-20261231-45f9b1-obfuscated-transport.md)
 wraps the ordinary MTProto exchange and leaves its authentication checks in place.
