@@ -53,7 +53,8 @@ stream checks for gaps as it does after a disconnect.
 [Secret chat calls](secret-chats.md) use the ordinary cloud connection to
 transport packets encrypted separately between two devices. Keep the generated
 call until delivery is confirmed. Preparing another call uses a new random id
-and the next sequence number.
+and the next sequence number. If an acceptance reply is lost, the prepared
+acceptance still holds the agreed key for a matching update.
 
 ## When something goes wrong
 
