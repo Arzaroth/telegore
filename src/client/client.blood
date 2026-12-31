@@ -10,6 +10,7 @@ pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random 
 pub enum Transport {
     Tcp
     Obfuscated
+    WebSocket
     /// The decoded 16-byte secret, optionally prefixed with 0xdd for padded intermediate.
     MtProxy { address: std.sys.SocketAddr, secret: Vec<u8> }
 }
@@ -240,6 +241,9 @@ priv fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Ne
         return telegore.net.Link.proxy(address, secret, dc + offset) catch { cause => fail .Link { cause } }
     }
     let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
+    if o.transport is .WebSocket {
+        return telegore.net.Link.websocket(address) catch { cause => fail .Link { cause } }
+    }
     if o.transport is .Obfuscated {
         return telegore.net.Link.obfuscated(address) catch { cause => fail .Link { cause } }
     }
@@ -250,7 +254,9 @@ priv fn Options.find(o: Options, dc: i32, testing: bool) -> Option<std.sys.Socke
     for centre in o.centres {
         if centre.dc == dc { return .Some(centre.address) }
     }
-    if o.address.is_some() { o.address } else { address_of(dc, testing) }
+    if o.address.is_some() { return o.address }
+    let .Some(address) = address_of(dc, testing) else { return .None }
+    .Some(if o.transport is .WebSocket { address.with_port(80) } else { address })
 }
 
 priv fn introduction(o: Options) -> Vec<u8> {

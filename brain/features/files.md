@@ -32,6 +32,7 @@ What can happen on the way:
   file up again in the message it came from. A file without a known
   [origin](../../src/client/file.blood) fails with `FILE_REFERENCE_EXPIRED`.
 - **The file is on the CDN.** These servers [are not trusted](../decisions/DEC-20261231-5f2a90-cdn-is-not-trusted.md).
+  WebSocket uses port 80 for CDN addresses unless the server requires the given port.
   Bytes that do not match the hashes from the original data centre are thrown away
   with `Unverified`, and so is a copy that ends before the original does.
 

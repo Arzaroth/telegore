@@ -1,0 +1,165 @@
+namespace telegore.net
+
+const HEADER_LIMIT: u64 = 8192
+const WS_LIMIT: u64 = PACKET_MAX + 4
+
+struct WebSocket {
+    active: bool = false
+    goodbye: Vec<u8> = []
+    input: std.bytes.Bytes
+    fragmented: bool = false
+    remaining: u64 = 0
+}
+
+fn upgrade_request(address: std.sys.SocketAddr, key: str) -> str {
+    "GET /apiws HTTP/1.1\r\nHost: ${address.text()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
+}
+
+fn expected_accept(key: str) -> str {
+    std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+}
+
+priv fn has_token(value: str, token: str) -> bool {
+    for word in value.split(",") {
+        if std.text.eq_ignore_ascii_case(word.trim(), token) { return true }
+    }
+    false
+}
+
+priv fn header_letter(b: u8) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true }
+    for ch in std.bytes.of_str("!#$%&'*+-.^_`|~") { if b == ch { return true } }
+    false
+}
+
+fn check_upgrade(response: [u8], expected: str) fails { LinkError } {
+    for byte in response {
+        if byte == 127 || (byte < 32 && byte != 9 && byte != 10 && byte != 13) { fail .Malformed }
+    }
+    let text = std.text.from_utf8_slice(response) catch { _ => fail .Malformed }
+    let lines = text.split("\r\n")
+    if lines.len() == 0 || !lines[0].starts_with("HTTP/1.1 101 ") { fail .Malformed }
+    if lines[0].contains("\r") || lines[0].contains("\n") { fail .Malformed }
+    let upgraded = false
+    let connection = false
+    let accepted = false
+    let binary = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.contains("\r") || line.contains("\n") { fail .Malformed }
+        let colon = line.find(":") catch { _ => fail .Malformed }
+        if colon == 0 { fail .Malformed }
+        for j in 0..colon {
+            let b = line.byte(j)
+            if !header_letter(b) { fail .Malformed }
+        }
+        let name = std.text.ascii_lower_str(line[..colon].clone())
+        let value = line[colon + 1..].clone().trim()
+        match name {
+            "upgrade" => upgraded = upgraded || has_token(value, "websocket")
+            "connection" => connection = connection || has_token(value, "upgrade")
+            "sec-websocket-accept" => {
+                if accepted || value != expected { fail .Malformed }
+                accepted = true
+            }
+            "sec-websocket-protocol" => {
+                if binary || value != "binary" { fail .Malformed }
+                binary = true
+            }
+            "sec-websocket-extensions" => fail .Malformed
+            _ => {}
+        }
+    }
+    if !upgraded || !connection || !accepted || !binary { fail .Malformed }
+}
+
+fn WebSocket.upgraded(mut w: WebSocket, expected: str, start: u64) -> bool fails { LinkError } {
+    let bytes = w.input.view_of()
+    for i in start..bytes.len() {
+        if bytes[i] == 10 && i >= 3 && bytes[i - 3..i + 1] == [13u8, 10, 13, 10] {
+            check_upgrade(bytes[..i - 3], expected)?
+            w.input.consume(i + 1)
+            w.active = true
+            return true
+        }
+    }
+    if bytes.len() >= HEADER_LIMIT { fail .Malformed }
+    false
+}
+
+fn masked(opcode: u8, data: [u8], mask: [u8]) -> std.bytes.Bytes requires mask.len() == 4 {
+    let frame = std.bytes.Bytes.with_capacity(data.len() + 14)
+    frame.push_byte(0x80 | opcode)
+    if data.len() < 126 {
+        frame.push_byte(0x80 | data.len().to_u8())
+    } else if data.len() <= 65535 {
+        frame.push_byte(0xfe)
+        frame.push_u16_be(data.len().to_u16())
+    } else {
+        frame.push_byte(0xff)
+        frame.push_u64_be(data.len())
+    }
+    frame.push_bytes(mask)
+    for i in 0..data.len() { frame.push_byte(data[i] ^ mask[i % 4]) }
+    frame
+}
+
+enum Frame {
+    Incomplete
+    Data
+    Ping { bytes: Vec<u8> }
+    Pong
+    Close { bytes: Vec<u8> }
+}
+
+priv fn check_close(body: [u8]) fails { LinkError } {
+    if body.len() == 0 { return }
+    if body.len() < 2 { fail .Malformed }
+    let code = std.bytes.load_u16_be(body, 0)
+    if code < 1000 || code == 1004 || code == 1005 || code == 1006 || (code >= 1015 && code < 3000) || code >= 5000 { fail .Malformed }
+    std.bytes.validate_utf8(body[2..]) catch { _ => fail .Malformed }
+}
+
+fn WebSocket.step(mut w: WebSocket, mut out: std.bytes.Bytes) -> Frame fails { LinkError } {
+    if w.remaining > 0 {
+        let size = std.num.min(w.input.len(), w.remaining)
+        if size == 0 { return .Incomplete }
+        out.push_bytes(w.input.view_of()[..size])
+        w.input.consume(size)
+        w.remaining -= size
+        return .Data
+    }
+    let bytes = w.input.view_of()
+    if bytes.len() < 2 { return .Incomplete }
+    if (bytes[0] & 0x70) != 0 || (bytes[1] & 0x80) != 0 { fail .Malformed }
+    let opcode = bytes[0] & 15
+    let last = (bytes[0] & 0x80) != 0
+    let length = bytes[1].to_u64()
+    if opcode >= 8 {
+        if !last || length > 125 || opcode > 10 { fail .Malformed }
+        if bytes.len() < 2 + length { return .Incomplete }
+        let payload = bytes[2..2 + length].to_vec()
+        w.input.consume(2 + length)
+        if opcode == 9 { return .Ping { bytes: payload } }
+        if opcode == 10 { return .Pong }
+        check_close(payload)?
+        return .Close { bytes: payload }
+    }
+    if opcode != (if w.fragmented { 0u8 } else { 2u8 }) { fail .Malformed }
+    let header: u64 = 2
+    if length == 126 {
+        if bytes.len() < 4 { return .Incomplete }
+        header = 4
+        length = std.bytes.load_u16_be(bytes, 2).to_u64()
+        if length < 126 { fail .Malformed }
+    } else if length == 127 {
+        if bytes.len() < 10 { return .Incomplete }
+        header = 10
+        length = std.bytes.load_u64_be(bytes, 2)
+        if length < 65536 || length > WS_LIMIT { fail .Malformed }
+    }
+    w.input.consume(header)
+    w.fragmented = !last
+    w.remaining = length
+    .Data
+}

@@ -190,3 +190,18 @@ test "a random source that never gives a valid greeting fails before dialing" {
         assert (try { Client.close(Client.connect(config, .None)?) }).err() is .Some(.Link { cause: .NoRandomness })
     }
 }
+
+test "the WebSocket route upgrades the configured address and sends a masked close" {
+    provide { telegore.net.Local, std.sys.Threads.Live } {
+        let (address, thread) = telegore.net.web_server(false)?
+        let config = options(address.port())
+        config.transport = .WebSocket
+        let result = try { Client.close(Client.connect(config, .Some(known()))?) }
+        let seen = std.sys.Thread.join(move thread)
+        assert result.is_ok()
+        let request = std.text.from_utf8_slice(seen.view_of()[..seen.len() - 78])?
+        assert request.starts_with("GET /apiws HTTP/1.1\r\nHost: ${address.text()}\r\n")
+        assert request.contains("Sec-WebSocket-Protocol: binary\r\n")
+        assert seen.view_of()[seen.len() - 8..] == [0x88u8, 0x82, 0, 1, 2, 3, 3, 233]
+    }
+}

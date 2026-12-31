@@ -65,7 +65,9 @@ yardstick for complete.
 
 - [x] Obfuscated TCP and MTProxy with standard and padded intermediate framing.
       _Decided in [Obfuscated transport](brain/decisions/DEC-20261231-45f9b1-obfuscated-transport.md)._
-- [ ] WebSocket.
+- [x] Plain WebSocket with the binary subprotocol.
+      _Decided in [WebSocket](brain/decisions/DEC-20261231-919a6d-websocket.md)._
+- [ ] Secure WebSocket (WSS).
 
 ## Later
 

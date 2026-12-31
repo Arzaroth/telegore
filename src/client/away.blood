@@ -77,7 +77,8 @@ priv fn Client.visit_cdn(mut c: Client, dc: i32) -> u64 needs { Network } fails 
     }
     for o in config.dc_options {
         if o.cdn && o.id == dc && !o.ipv6 && !o.tcpo_only {
-            let address = std.sys.SocketAddr.parse_ip(o.ip_address, o.port.to_u16()) catch { _ => continue }
+            let port = if options.transport is .WebSocket && !o.this_port_only { 80u16 } else { o.port.to_u16() }
+            let address = std.sys.SocketAddr.parse_ip(o.ip_address, port) catch { _ => continue }
             options.centres.push(Centre { dc, address })
         }
     }

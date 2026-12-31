@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set `Options.transport` to `.WebSocket` to connect with plain WebSocket.
+  Low-level `Link.receive` callers now provide `std.sys.Random` for masked replies.
 - Select obfuscated TCP or MTProxy in `Options.transport`. Direct TCP remains the
   default. MTProxy accepts 16-byte secrets and the padded 0xdd format.
 - Low-level callers of `Link.send` now need a mutable link and `std.sys.Random`.
