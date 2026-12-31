@@ -237,6 +237,8 @@ pub enum Step {
     Refuse { code: i32, reason: str }
     /// Refuse, then hang up and expect the client on a new connection.
     Dismiss { code: i32, reason: str }
+    /// Answer, then hang up and expect the client on a new connection.
+    Depart { body: Vec<u8> }
     /// Say something first, then answer.
     Tell { update: Vec<u8>, body: Vec<u8> }
     Ignore
@@ -348,6 +350,10 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
             .Refuse { code, reason } => put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
             .Dismiss { code, reason } => {
                 put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
+                return false
+            }
+            .Depart { body: answer } => {
+                put_frame(fd, h.peer.say(result(id, answer)))?
                 return false
             }
             .Tell { update, body: answer } => {

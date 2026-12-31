@@ -50,6 +50,9 @@ pub fn Exchange.new(session: Session, introduction: Vec<u8>, patience_seconds: i
 /// The salt to keep for next time.
 pub fn Exchange.salt(x: Exchange) -> i64 { x.session.salt }
 
+/// The server's clock, in seconds since 1970.
+pub fn Exchange.server_seconds(x: Exchange, now: std.time.Timestamp) -> i64 { x.session.server_seconds(now) }
+
 /// Queues a serialized method and returns its number, to ask for the outcome with.
 pub fn Exchange.call(mut x: Exchange, now: std.time.Timestamp, body: Vec<u8>) -> u64 needs { std.sys.Random } fails { std.os.Errno } {
     x.calls += 1

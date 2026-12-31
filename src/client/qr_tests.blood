@@ -1,0 +1,108 @@
+namespace telegore
+
+priv fn token(bytes: Vec<u8>, seconds: i64) -> telegore.mtproto.Step needs { std.sys.Clock } { reply(fresh(bytes, seconds)) }
+
+priv fn fresh(bytes: Vec<u8>, seconds: i64) -> telegore.api.auth.LoginToken needs { std.sys.Clock } {
+    .LoginToken { expires: (std.sys.Clock.wall().ns / NS_PER_SECOND.to_i64() + seconds).to_i32(), token: bytes.clone() }
+}
+
+priv fn scanned_during(answer: telegore.api.auth.LoginToken) -> telegore.mtproto.Step {
+    let told: telegore.api.Updates = .UpdateShort { update: .LoginToken, date: 0 }
+    .Tell { update: telegore.tl.encode(told), body: telegore.tl.encode(answer) }
+}
+
+priv fn accepted() -> telegore.mtproto.Step { reply(telegore.api.auth.LoginToken.Success { authorization: .Authorization { user: someone() } }) }
+
+priv fn elsewhere(dc_id: i32) -> telegore.mtproto.Step { .Depart { body: telegore.tl.encode(telegore.api.auth.LoginToken.MigrateTo { dc_id, token: [7] }) } }
+
+test "a phone scans the code and the client is signed in" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([scanned_during(fresh([0xfb, 0xff, 0xfe, 1], 30)), accepted()])?
+        defer { assert done(move client, move server) == 2 }
+        let .Show { code } = client.sign_in_with_qr([])? else { assert false }
+        assert code.link == "tg://login?token=-__-AQ"
+        let began = std.sys.Clock.now()
+        assert client.wait_for_scan(code)? is .Finished { outcome: .Done { user } } && user == someone()
+        assert std.sys.Clock.now() - began < 5 * NS_PER_SECOND
+    }
+}
+
+test "a code that gets old makes way for another" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let again = telegore.api.auth.ExportLoginToken { api_id: 1, api_hash: "hash", except_ids: [42] }
+        let ending = std.bytes.Bytes.new()
+        again.write(mut ending)
+        let (client, server) = connected([token([1], -100), .Expect { ending: ending.into_vec(), body: telegore.tl.encode(fresh([2], 30)) }])?
+        defer { assert done(move client, move server) == 2 }
+        let .Show { code } = client.sign_in_with_qr([42])? else { assert false }
+        let began = std.sys.Clock.now()
+        assert client.wait_for_scan(code)? is .Show { code: next } && next.link == "tg://login?token=Ag"
+        assert std.sys.Clock.now() - began >= NS_PER_SECOND / 2
+    }
+}
+
+test "a code can be scanned by an account that lives elsewhere" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let import = telegore.api.auth.ImportLoginToken { token: [7] }
+        let ending = std.bytes.Bytes.new()
+        import.write(mut ending)
+        let welcome = telegore.api.auth.LoginToken.Success { authorization: .Authorization { user: someone() } }
+        let (client, server) = connected([elsewhere(4), .Expect { ending: ending.into_vec(), body: telegore.tl.encode(welcome) }])?
+        defer { assert done(move client, move server) == 2 }
+        assert client.sign_in_with_qr([])? is .Finished { outcome: .Done { user } } && user == someone()
+        assert client.identity().dc == 4
+    }
+}
+
+test "a code that got old on the way is replaced" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([elsewhere(4), refused(400, "AUTH_TOKEN_EXPIRED"), token([3], 30), elsewhere(1), refused(400, "AUTH_TOKEN_INVALID"), elsewhere(4), refused(400, "AUTH_TOKEN_EXPIRED"), refused(401, "SESSION_PASSWORD_NEEDED"), challenge(1)])?
+        defer { assert done(move client, move server) == 9 }
+        assert client.sign_in_with_qr([])? is .Show { code } && code.link == "tg://login?token=Aw"
+        assert (try client.sign_in_with_qr([])).err() is .Some(.Refused { reason, .. }) && reason == "AUTH_TOKEN_INVALID"
+        assert client.sign_in_with_qr([])? is .Finished { outcome: .PasswordNeeded { .. } }
+    }
+}
+
+test "an account with a password asks for it after the scan" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([refused(401, "SESSION_PASSWORD_NEEDED"), challenge(1), elsewhere(4), refused(401, "SESSION_PASSWORD_NEEDED"), challenge(2), challenge(3), welcome()])?
+        defer { assert done(move client, move server) == 7 }
+        assert client.sign_in_with_qr([])? is .Finished { outcome: .PasswordNeeded { hint } } && hint == .Some("the usual")
+        assert client.sign_in_with_qr([])? is .Finished { outcome: .PasswordNeeded { .. } }
+        assert client.check_password("gore")? == someone()
+    }
+}
+
+test "a server that sends the client around in circles is left" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([elsewhere(4), elsewhere(1), elsewhere(4), accepted(), elsewhere(4), elsewhere(1), elsewhere(4), elsewhere(1)])?
+        defer { assert done(move client, move server) == 8 }
+        assert client.sign_in_with_qr([])? is .Finished { outcome: .Done { .. } }
+        assert (try client.sign_in_with_qr([])).err() is .Some(.Unsupported { .. })
+    }
+}
+
+test "a scan missed on a broken connection is asked about" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = connected([.Depart { body: telegore.tl.encode(fresh([1], 30)) }, accepted()])?
+        defer { assert done(move client, move server) == 2 }
+        let .Show { code } = client.sign_in_with_qr([])? else { assert false }
+        let began = std.sys.Clock.now()
+        assert client.wait_for_scan(code)? is .Finished { outcome: .Done { .. } }
+        assert std.sys.Clock.now() - began < 5 * NS_PER_SECOND
+    }
+}
+
+test "waiting for a scan loses nothing else that was said" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let told: telegore.api.Updates = .Updates { updates: [.Config, .LoginToken, .PtsChanged], users: [], chats: [], date: 0, seq: 0 }
+        let state = telegore.api.updates.State { pts: 10, qts: 0, date: 200, seq: 0, unread_count: 0 }
+        let (client, server) = connected([reply(state), .Tell { update: telegore.tl.encode(told), body: telegore.tl.encode(fresh([1], 30)) }, accepted()])?
+        defer { assert done(move client, move server) == 3 }
+        client.follow(.None)?
+        let .Show { code } = client.sign_in_with_qr([])? else { assert false }
+        assert client.wait_for_scan(code)? is .Finished { outcome: .Done { .. } }
+        assert client.next(0)? == .Some(.Config)
+    }
+}

@@ -1,6 +1,8 @@
 /// Signs in, says who that is and signs out again. It needs TELEGORE_API_ID and TELEGORE_API_HASH,
 /// and uses the test servers unless TELEGORE_REAL is set. TELEGORE_BOT holds a bot's token.
-/// Otherwise it asks for a phone number and a code, or takes TELEGORE_PHONE and TELEGORE_CODE.
+/// With TELEGORE_QR set it writes links to scan as QR codes, for example with
+/// `qrencode -t ansiutf8 LINK`. Otherwise it asks for a phone number and a code, or takes
+/// TELEGORE_PHONE and TELEGORE_CODE.
 namespace examples.sign_in
 
 bundle Outside = { telegore.Network, std.sys.Env, std.sys.Stdio, std.sys.Tty }
@@ -26,7 +28,14 @@ priv fn run() -> str needs { Outside } fails { telegore.Error } {
     defer telegore.Client.close(move client)
     let user: Option<telegore.api.User> = match std.sys.Env.var_non_empty("TELEGORE_BOT") {
         .Some(token) => .Some(client.sign_in_bot(token)?)
-        .None => with_code(mut client)?
+        .None => {
+            let signed = if std.sys.Env.var_non_empty("TELEGORE_QR").is_some() { with_qr(mut client)? } else { with_code(mut client)? }
+            match signed {
+                .Done { user } => .Some(user)
+                .PasswordNeeded { hint } => .Some(client.check_password(ask("TELEGORE_PASSWORD", "password (${hint ?? "no hint"})"))?)
+                .NoAccount => .None
+            }
+        }
     }
     let .Some(who) = user else { return "nobody has an account with this number" }
     let name = match who {
@@ -38,12 +47,21 @@ priv fn run() -> str needs { Outside } fails { telegore.Error } {
     "signed in as $name in data centre $dc, and out again"
 }
 
-priv fn with_code(mut client: telegore.Client) -> Option<telegore.api.User> needs { Outside } fails { telegore.Error } {
+priv fn with_code(mut client: telegore.Client) -> telegore.SignedIn needs { Outside } fails { telegore.Error } {
     let code = client.request_code(ask("TELEGORE_PHONE", "phone number"))?
-    match client.sign_in(code, ask("TELEGORE_CODE", "code"))? {
-        .Done { user } => .Some(user)
-        .PasswordNeeded { hint } => .Some(client.check_password(ask("TELEGORE_PASSWORD", "password (${hint ?? "no hint"})"))?)
-        .NoAccount => .None
+    client.sign_in(code, ask("TELEGORE_CODE", "code"))?
+}
+
+priv fn with_qr(mut client: telegore.Client) -> telegore.SignedIn needs { Outside } fails { telegore.Error } {
+    let step = client.sign_in_with_qr([])?
+    loop {
+        match step {
+            .Show { code } => {
+                std.sys.Stdio.eprintln(code.link)
+                step = client.wait_for_scan(code)?
+            }
+            .Finished { outcome } => return outcome
+        }
     }
 }
 

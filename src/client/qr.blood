@@ -1,0 +1,60 @@
+/// Signing in with a code that a phone scans: https://core.telegram.org/api/qr-login
+namespace telegore
+
+/// A code for a phone that is signed in, under Settings > Devices.
+pub struct QrCode {
+    /// The text to draw as a QR code. Whoever scans it decides which account this client gets.
+    pub link: str
+    priv except: Vec<i64>
+    priv until: u64
+}
+
+pub enum QrStep {
+    /// Draw this, then go on with [[telegore.Client.wait_for_scan]].
+    Show { code: QrCode }
+    Finished { outcome: SignedIn }
+}
+
+/// Asks for a code to draw. The accounts in `except`, by id, are not to sign in with it.
+pub fn Client.sign_in_with_qr(mut c: Client, except: Vec<i64>) -> QrStep needs { Network } fails { Error } { c.qr_step(.None, except, MOVES)? }
+
+/// Hands in the token that another data centre gave, or asks for a new one.
+priv fn Client.qr_step(mut c: Client, brought: Option<Vec<u8>>, except: Vec<i64>, moves: u64) -> QrStep needs { Network } fails { Error } {
+    let asked = if brought is .Some(token) {
+        try c.call(telegore.api.auth.ImportLoginToken { token: token.clone() })
+    } else {
+        try c.call_at_home(telegore.api.auth.ExportLoginToken { api_id: c.options.api_id, api_hash: c.options.api_hash.clone(), except_ids: except.clone() })
+    }
+    let _ = c.broke_off()
+    match asked {
+        .Ok(.LoginToken { expires, token }) => .Show { code: c.drawn(token, expires, except) }
+        .Ok(.Success { authorization }) => .Finished { outcome: signed(authorization) }
+        .Ok(.MigrateTo { dc_id, token }) => {
+            if moves == 0 { fail .Unsupported { what: "an account that keeps moving" } }
+            c.move_to(dc_id)?
+            c.qr_step(.Some(token.clone()), except, moves - 1)?
+        }
+        .Err(.Refused { code, reason }) => {
+            if brought.is_some() && reason == "AUTH_TOKEN_EXPIRED" { return c.qr_step(.None, except, moves)? }
+            .Finished { outcome: c.password_needed(code, reason)? }
+        }
+        .Err(e) => fail e.clone()
+    }
+}
+
+/// Waits until someone scans the code and agrees. A code lasts about half a minute, and then this
+/// gives another one to draw.
+pub fn Client.wait_for_scan(mut c: Client, code: QrCode) -> QrStep needs { Network } fails { Error } {
+    while std.sys.Clock.now() < code.until && !c.broke_off() {
+        c.listen()?
+        if std.mem.replace(mut c.scanned, false) { break }
+        c.exchange.settle(std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
+        c.advance(code.until)?
+    }
+    c.sign_in_with_qr(code.except)?
+}
+
+priv fn Client.drawn(c: Client, token: Vec<u8>, expires: i32, except: Vec<i64>) -> QrCode needs { std.sys.Clock } {
+    let left = std.num.max(1, expires.to_i64() - c.exchange.server_seconds(std.sys.Clock.wall()))
+    QrCode { link: "tg://login?token=${std.enc.base64_str(token, .UrlNoPad)}", except: except.clone(), until: std.sys.Clock.now() + left.to_u64() * NS_PER_SECOND }
+}
