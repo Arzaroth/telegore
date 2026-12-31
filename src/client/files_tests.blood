@@ -227,7 +227,7 @@ priv fn letter(reference: [u8], id: i64) -> telegore.api.Message {
     .Message { id: 5, peer_id: .User { user_id: 7 }, date: 0, message: "", media: .Some(.Document { document: .Some(document) }) }
 }
 
-priv fn letters(all: Vec<telegore.api.Message>) -> telegore.api.messages.Messages { .Messages { messages: all.clone(), topics: [], chats: [], users: [] } }
+fn letters(all: Vec<telegore.api.Message>) -> telegore.api.messages.Messages { .Messages { messages: all.clone(), topics: [], chats: [], users: [] } }
 
 test "an expired location is renewed from the message" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {

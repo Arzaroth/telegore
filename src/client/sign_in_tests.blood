@@ -24,6 +24,12 @@ fn someone() -> telegore.api.User { .Empty { id: 7 } }
 
 fn reply<T: telegore.tl.Object>(value: T) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(value) } }
 
+fn several<T: telegore.tl.Object>(items: Vec<T>) -> telegore.mtproto.Step {
+    let body = std.bytes.Bytes.new()
+    telegore.tl.write_vector(items, mut body)
+    .Answer { body: body.into_vec() }
+}
+
 fn welcome() -> telegore.mtproto.Step { reply(telegore.api.auth.Authorization.Authorization { user: someone() }) }
 
 priv fn code_sent(hash: str) -> telegore.mtproto.Step {
@@ -103,9 +109,7 @@ test "what the library cannot do is said" {
 
 test "a bot signs in, knows itself and signs out" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
-        let users: std.bytes.Bytes = std.bytes.Bytes.new()
-        telegore.tl.write_vector([someone()], mut users)
-        let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), .Answer { body: users.into_vec() }, reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
+        let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), several<telegore.api.User>([someone()]), reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
         defer { assert done(move client, move server) == 6 }
         assert client.sign_in_bot("1:a")? == someone() && client.identity().dc == 3
         assert client.me()? == .Some(someone())

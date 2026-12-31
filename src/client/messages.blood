@@ -1,0 +1,279 @@
+namespace telegore
+
+/// A message to send, or what an edited one should become.
+@derive(Eq, Show)
+pub struct Outgoing {
+    pub text: str = ""
+    pub entities: Vec<telegore.api.MessageEntity> = []
+    /// A photo, a document or anything else Telegram can attach. `text` is then its caption.
+    pub media: Option<telegore.api.InputMedia> = .None
+    pub reply_to: Option<i32> = .None
+    pub buttons: Option<telegore.api.ReplyMarkup> = .None
+    /// Without a sound for whoever gets it.
+    pub silent: bool = false
+    /// Without a preview of the links in it.
+    pub no_preview: bool = false
+    /// When to send it, in seconds since 1970, instead of now.
+    pub at: Option<i32> = .None
+}
+
+pub fn Outgoing.plain(text: str) -> Outgoing { Outgoing { text: text.clone() } }
+
+pub fn Outgoing.of(text: telegore.format.Text) -> Outgoing { Outgoing { text: text.text.clone(), entities: text.entities.clone() } }
+
+/// See [[telegore.format.from_markdown]].
+pub fn Outgoing.markdown(source: str) -> Outgoing fails { telegore.format.Malformed } { Outgoing.of(telegore.format.from_markdown(source)?) }
+
+/// See [[telegore.format.from_html]].
+pub fn Outgoing.html(source: str) -> Outgoing fails { telegore.format.Malformed } { Outgoing.of(telegore.format.from_html(source)?) }
+
+/// An uploaded picture, shown as one.
+pub fn photo(file: telegore.api.InputFile) -> telegore.api.InputMedia { .UploadedPhoto { file: file.clone() } }
+
+/// An uploaded file. `mime` says what it is, such as `text/plain`.
+pub fn document(file: telegore.api.InputFile, name: str, mime: str) -> telegore.api.InputMedia {
+    .UploadedDocument { force_file: true, file: file.clone(), mime_type: mime.clone(), attributes: [.Filename { file_name: name.clone() }] }
+}
+
+/// A document or photo that Telegram already has. Nothing if the location is of another kind.
+pub fn stored_media(file: RemoteFile) -> Option<telegore.api.InputMedia> {
+    match file.location {
+        .DocumentFileLocation { id, access_hash, file_reference, .. } => .Some(.Document { id: .InputDocument { id, access_hash, file_reference: file_reference.clone() } })
+        .PhotoFileLocation { id, access_hash, file_reference, .. } => .Some(.Photo { id: .InputPhoto { id, access_hash, file_reference: file_reference.clone() } })
+        _ => .None
+    }
+}
+
+/// The text of a message with what is special about it.
+pub fn text_of(message: telegore.api.Message) -> telegore.format.Text {
+    let .Message { message: text, entities, .. } = message else { return telegore.format.plain("") }
+    telegore.format.Text { text: text.clone(), entities: entities.clone() ?? [] }
+}
+
+/// Sends a message and returns it the way Telegram keeps it.
+pub fn Client.send(mut c: Client, chat: telegore.api.InputPeer, what: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+    let random_id = random_number()?
+    let entities = c.addressed(what.entities)
+    let reply_to = reply_of(what.reply_to)
+    let updates = match what.media {
+        .Some(media) => c.call(telegore.api.messages.SendMedia { silent: what.silent, peer: chat.clone(), reply_to, media: media.clone(), message: what.text.clone(), random_id, reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
+        .None => c.call(telegore.api.messages.SendMessage { no_webpage: what.no_preview, silent: what.silent, peer: chat.clone(), reply_to, message: what.text.clone(), random_id, reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
+    }
+    if updates is .UpdateShortSentMessage { id, date, media, entities: found, out, .. } {
+        return .Message { out, id, peer_id: c.peer_of(chat)?, date, message: what.text.clone(), media: media.clone(), entities: found.clone() }
+    }
+    let sent = c.sent(updates, [random_id])
+    if sent.is_empty() { fail .Unsupported { what: "an answer without the message" } }
+    sent[0].clone()
+}
+
+/// Sends photos or documents as one album. Each needs a `media`, and the first text is the caption.
+pub fn Client.send_album(mut c: Client, chat: telegore.api.InputPeer, items: Vec<Outgoing>) -> Vec<telegore.api.Message> needs { Network } fails { Error } {
+    let numbers: Vec<i64> = []
+    let all: Vec<telegore.api.InputSingleMedia> = []
+    for item in items {
+        let .Some(media) = item.media else { fail .Unsupported { what: "an album with a message that has no media" } }
+        let random_id = random_number()?
+        numbers.push(random_id)
+        all.push(telegore.api.InputSingleMedia { media: c.settled(chat, media)?, random_id, message: item.text.clone(), entities: c.addressed(item.entities) })
+    }
+    if all.is_empty() { return [] }
+    let first = items[0].clone()
+    let updates = c.call(telegore.api.messages.SendMultiMedia { silent: first.silent, peer: chat.clone(), reply_to: reply_of(first.reply_to), multi_media: all, schedule_date: first.at })?
+    c.sent(updates, numbers)
+}
+
+/// Replaces a message of one's own.
+pub fn Client.edit(mut c: Client, chat: telegore.api.InputPeer, id: i32, what: Outgoing) -> telegore.api.Message needs { Network } fails { Error } {
+    let entities = c.addressed(what.entities)
+    let updates = c.call(telegore.api.messages.EditMessage { no_webpage: what.no_preview, peer: chat.clone(), id, message: .Some(what.text.clone()), media: what.media.clone(), reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
+    let (list, users, chats) = parts(updates)
+    c.remember(users, chats)
+    for u in list {
+        match u {
+            .EditMessage { message, .. } => return message.clone()
+            .EditChannelMessage { message, .. } => return message.clone()
+            .NewScheduledMessage { message } => return message.clone()
+            _ => {}
+        }
+    }
+    fail .Unsupported { what: "an answer without the message" }
+}
+
+/// Deletes messages, for everyone or only here. In channels it is always for everyone. Returns how
+/// many there were.
+pub fn Client.delete(mut c: Client, chat: telegore.api.InputPeer, ids: Vec<i32>, for_everyone: bool) -> i32 needs { Network } fails { Error } {
+    let done = if channel_of(chat) is .Some(channel) {
+        c.call(telegore.api.channels.DeleteMessages { channel, id: ids.clone() })?
+    } else {
+        c.call(telegore.api.messages.DeleteMessages { revoke: for_everyone, id: ids.clone() })?
+    }
+    done.pts_count
+}
+
+pub fn Client.forward(mut c: Client, from: telegore.api.InputPeer, ids: Vec<i32>, to: telegore.api.InputPeer) -> Vec<telegore.api.Message> needs { Network } fails { Error } {
+    let numbers: Vec<i64> = []
+    for _ in ids { numbers.push(random_number()?) }
+    let updates = c.call(telegore.api.messages.ForwardMessages { from_peer: from.clone(), id: ids.clone(), random_id: numbers.clone(), to_peer: to.clone() })?
+    c.sent(updates, numbers)
+}
+
+/// Keeps a message at the top of a chat, with a notification unless `silent`.
+pub fn Client.pin(mut c: Client, chat: telegore.api.InputPeer, id: i32, silent: bool) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.UpdatePinnedMessage { silent, peer: chat.clone(), id })?
+}
+
+pub fn Client.unpin(mut c: Client, chat: telegore.api.InputPeer, id: i32) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.UpdatePinnedMessage { unpin: true, peer: chat.clone(), id })?
+}
+
+pub fn Client.unpin_all(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
+    while c.call(telegore.api.messages.UnpinAllMessages { peer: chat.clone() })?.offset > 0 {}
+}
+
+/// Marks everything up to a message as read.
+pub fn Client.mark_read(mut c: Client, chat: telegore.api.InputPeer, up_to: i32) needs { Network } fails { Error } {
+    if channel_of(chat) is .Some(channel) {
+        let _ = c.call(telegore.api.channels.ReadHistory { channel, max_id: up_to })?
+    } else {
+        let _ = c.call(telegore.api.messages.ReadHistory { peer: chat.clone(), max_id: up_to })?
+    }
+}
+
+/// Reacts to a message with an emoji, or takes the reaction back.
+pub fn Client.react(mut c: Client, chat: telegore.api.InputPeer, id: i32, emoji: Option<str>) needs { Network } fails { Error } {
+    let reaction: Vec<telegore.api.Reaction> = if emoji is .Some(e) { [.Emoji { emoticon: e.clone() }] } else { [] }
+    let _ = c.call(telegore.api.messages.SendReaction { peer: chat.clone(), msg_id: id, reaction: .Some(reaction) })?
+}
+
+/// Shows the others that a message is being written. It lasts for about six seconds.
+pub fn Client.show_typing(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.SetTyping { peer: chat.clone(), action: .SendMessageTypingAction })?
+}
+
+/// Messages by their numbers. Those that are gone come back as empty ones.
+pub fn Client.messages(mut c: Client, chat: telegore.api.InputPeer, ids: Vec<i32>) -> Vec<telegore.api.Message> needs { Network } fails { Error } {
+    let wanted: Vec<telegore.api.InputMessage> = []
+    for id in ids { wanted.push(.ID { id }) }
+    let reply = if channel_of(chat) is .Some(channel) { c.call(telegore.api.channels.GetMessages { channel, id: wanted })? } else { c.call(telegore.api.messages.GetMessages { id: wanted })? }
+    c.opened(reply)
+}
+
+/// The messages of a reply, after remembering who they mention.
+fn Client.opened(mut c: Client, reply: telegore.api.messages.Messages) -> Vec<telegore.api.Message> {
+    match reply {
+        .Messages { messages, users, chats, .. } => {
+            c.remember(users, chats)
+            messages.clone()
+        }
+        .Slice { messages, users, chats, .. } => {
+            c.remember(users, chats)
+            messages.clone()
+        }
+        .ChannelMessages { messages, users, chats, .. } => {
+            c.remember(users, chats)
+            messages.clone()
+        }
+        .NotModified { .. } => []
+    }
+}
+
+/// The messages that were sent under these random numbers, in the same order.
+fn Client.sent(mut c: Client, updates: telegore.api.Updates, numbers: Vec<i64>) -> Vec<telegore.api.Message> {
+    let (list, users, chats) = parts(updates)
+    c.remember(users, chats)
+    let ids: std.BTreeMap<i64, i32> = std.BTreeMap.new()
+    let found: std.BTreeMap<i32, telegore.api.Message> = std.BTreeMap.new()
+    for u in list {
+        match u {
+            .MessageID { id, random_id } => ids.insert(random_id, id)
+            .NewMessage { message, .. } => keep(mut found, message)
+            .NewChannelMessage { message, .. } => keep(mut found, message)
+            .NewScheduledMessage { message } => keep(mut found, message)
+            _ => {}
+        }
+    }
+    let out: Vec<telegore.api.Message> = []
+    for n in numbers {
+        if ids.get_cloned(n) is .Some(id) && found.get_cloned(id) is .Some(message) { out.push(message) }
+    }
+    out
+}
+
+priv fn keep(mut found: std.BTreeMap<i32, telegore.api.Message>, message: telegore.api.Message) { found.insert(id_of(message), message.clone()) }
+
+pub fn id_of(message: telegore.api.Message) -> i32 {
+    match message {
+        .Empty { id, .. } => id
+        .Message { id, .. } => id
+        .Service { id, .. } => id
+    }
+}
+
+/// The updates in an answer, and the people and chats they mention.
+fn parts(updates: telegore.api.Updates) -> (Vec<telegore.api.Update>, Vec<telegore.api.User>, Vec<telegore.api.Chat>) {
+    match updates {
+        .Updates { updates: list, users, chats, .. } => (list.clone(), users.clone(), chats.clone())
+        .Combined { updates: list, users, chats, .. } => (list.clone(), users.clone(), chats.clone())
+        .UpdateShort { update, .. } => ([update.clone()], [], [])
+        _ => ([], [], [])
+    }
+}
+
+fn random_number() -> i64 needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(8) catch { _ => fail .NoRandomness }
+    std.bytes.load_u64_le(bytes, 0).to_i64()
+}
+
+priv fn reply_of(id: Option<i32>) -> Option<telegore.api.InputReplyTo> { if id is .Some(reply_to_msg_id) { .Some(.Message { reply_to_msg_id }) } else { .None } }
+
+/// Gives mentions of people the number that goes with them. Someone never seen stays plain text.
+fn Client.addressed(c: Client, entities: Vec<telegore.api.MessageEntity>) -> Option<Vec<telegore.api.MessageEntity>> {
+    if entities.is_empty() { return .None }
+    let out: Vec<telegore.api.MessageEntity> = []
+    for e in entities {
+        let .MentionName { offset, length, user_id } = e else {
+            out.push(e.clone())
+            continue
+        }
+        if c.address(.User { user_id }) is .Some(peer) && user_of(peer) is .Some(user) { out.push(.InputMessageEntityMentionName { offset, length, user_id: user }) }
+    }
+    .Some(out)
+}
+
+/// Who a chat is, without what is needed to address it.
+priv fn Client.peer_of(mut c: Client, chat: telegore.api.InputPeer) -> telegore.api.Peer needs { Network } fails { Error } {
+    match chat {
+        .User { user_id, .. } | .UserFromMessage { user_id, .. } => .User { user_id }
+        .Chat { chat_id } => .Chat { chat_id }
+        .Channel { channel_id, .. } | .ChannelFromMessage { channel_id, .. } => .Channel { channel_id }
+        .Me | .Empty => .User { user_id: c.own_id()? }
+    }
+}
+
+/// The number of whoever is signed in.
+fn Client.own_id(mut c: Client) -> i64 needs { Network } fails { Error } {
+    if c.own is .Some(id) { return id }
+    let id = match c.me()? {
+        .Some(.User { id, .. }) => id
+        .Some(.Empty { id }) => id
+        .None => fail .Refused { code: 401, reason: "AUTH_KEY_UNREGISTERED" }
+    }
+    c.own = .Some(id)
+    id
+}
+
+/// Has Telegram keep an uploaded file, which albums need before they are sent.
+priv fn Client.settled(mut c: Client, chat: telegore.api.InputPeer, media: telegore.api.InputMedia) -> telegore.api.InputMedia needs { Network } fails { Error } {
+    match media {
+        .UploadedPhoto { .. } | .UploadedDocument { .. } => {}
+        _ => return media.clone()
+    }
+    let kept: Option<RemoteFile> = match c.call(telegore.api.messages.UploadMedia { peer: chat.clone(), media: media.clone() })? {
+        .Photo { photo: .Some(p), .. } => RemoteFile.of_photo(p)
+        .Document { document: .Some(d), .. } => RemoteFile.of_document(d)
+        _ => .None
+    }
+    if kept is .Some(file) && stored_media(file) is .Some(stored) { return stored }
+    fail .Unsupported { what: "media that Telegram did not keep" }
+}

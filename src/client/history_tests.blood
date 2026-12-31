@@ -1,0 +1,116 @@
+namespace telegore
+
+priv fn ask_history(offset_id: i32, offset_date: i32) -> telegore.api.messages.GetHistory {
+    telegore.api.messages.GetHistory { peer: CLUB, offset_id, offset_date, add_offset: 0, limit: PAGE, max_id: 0, min_id: 0, hash: 0 }
+}
+
+priv fn ask_search(offset_id: i32) -> telegore.api.messages.Search {
+    telegore.api.messages.Search { peer: ANNA, q: "blood", filter: .Photos, min_date: 0, max_date: 0, offset_id, add_offset: 0, limit: PAGE, max_id: 0, min_id: 0, hash: 0 }
+}
+
+priv fn in_club(ids: Vec<i32>) -> Vec<telegore.api.Message> {
+    let out: Vec<telegore.api.Message> = []
+    for id in ids { out.push(said(id, "m", .Channel { channel_id: 9 })) }
+    out
+}
+
+priv fn page(ids: Vec<i32>) -> telegore.api.messages.Messages { .ChannelMessages { pts: 1, count: 9, messages: in_club(ids), topics: [], chats: [club()], users: [anna()] } }
+
+priv fn slice(ids: Vec<i32>, next_rate: Option<i32>) -> telegore.api.messages.Messages { .Slice { count: 9, next_rate, messages: in_club(ids), topics: [], chats: [club()], users: [] } }
+
+priv fn ids_of(h: History, mut c: Client) -> Vec<i32> needs { Network } fails { Error } {
+    let mine = h.clone()
+    let out: Vec<i32> = []
+    while mine.next(mut c)? is .Some(m) { out.push(id_of(m)) }
+    out
+}
+
+test "a history is read page by page until there is nothing older" {
+    provide { Staged } {
+        let steps = [
+            expect(ask_history(0, 0), page([9, 8])), expect(ask_history(8, 0), page([7])), expect(ask_history(7, 0), page([]))
+            expect(ask_history(5, 99), page([4])), expect(ask_history(4, 0), page([4]))
+            expect(ask_history(0, 0), letters([said(3, "m", .User { user_id: 7 })])), expect(ask_history(0, 0), telegore.api.messages.Messages.NotModified { count: 0 })
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 7 }
+        assert ids_of(History.new(CLUB), mut client)? == [9, 8, 7]
+        assert client.address(.User { user_id: 7 }) == .Some(ANNA)
+        assert ids_of(History.new(CLUB).before(5).before_date(99), mut client)? == [4, 4]
+        assert ids_of(History.new(CLUB), mut client)? == [3] && ids_of(History.new(CLUB), mut client)?.is_empty()
+    }
+}
+
+test "a search goes through one chat or through all" {
+    provide { Staged } {
+        let anywhere = telegore.api.messages.SearchGlobal { q: "blood", filter: .Empty, min_date: 0, max_date: 0, offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: PAGE }
+        let later = telegore.api.messages.SearchGlobal { q: "blood", filter: .Empty, min_date: 0, max_date: 0, offset_rate: 77, offset_peer: CLUB, offset_id: 4, limit: PAGE }
+        let steps = [expect(ask_search(0), slice([6, 5], .None)), expect(ask_search(5), slice([], .None)), expect(anywhere, slice([8, 4], .Some(77))), expect(later, slice([2], .None))]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 4 }
+        assert ids_of(History.search(ANNA, "blood", .Photos), mut client)? == [6, 5]
+        assert ids_of(History.everywhere("blood"), mut client)? == [8, 4, 2]
+    }
+}
+
+priv fn talk(peer: telegore.api.Peer, top_message: i32, unread_count: i32) -> telegore.api.Dialog {
+    .Dialog { pinned: top_message == 9, peer: peer.clone(), top_message, read_inbox_max_id: 0, read_outbox_max_id: 0, unread_count, unread_mentions_count: 0, unread_reactions_count: 0, unread_poll_votes_count: 0, notify_settings: telegore.api.PeerNotifySettings {} }
+}
+
+test "the list of chats has a title, the last message and what is unread" {
+    provide { Staged } {
+        let first = telegore.api.messages.GetDialogs { offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: PAGE, hash: 0 }
+        let second = telegore.api.messages.GetDialogs { exclude_pinned: true, offset_date: 1009, offset_id: 9, offset_peer: CLUB, limit: PAGE, hash: 0 }
+        let one = telegore.api.messages.Dialogs.Slice { count: 2, dialogs: [talk(.Channel { channel_id: 9 }, 9, 3), talk(.User { user_id: 999 }, 1, 0)], messages: in_club([9]), chats: [club()], users: [] }
+        let two = telegore.api.messages.Dialogs.Dialogs { dialogs: [talk(.User { user_id: 7 }, 4, 0), talk(.Chat { chat_id: 5 }, 2, 0)], messages: [], chats: [.Forbidden { id: 5, title: "Old" }], users: [anna()] }
+        let (client, server) = at_home([expect(first, one), expect(second, two), reply(telegore.api.messages.Dialogs.NotModified { count: 0 })], [])?
+        defer { assert done(move client, move server) == 3 }
+        let list = Conversations.new()
+        assert list.next(mut client)? is .Some(a) && a.title == "Club" && a.chat == CLUB && a.unread == 3 && a.pinned && a.last is .Some(m) && id_of(m) == 9
+        assert list.next(mut client)? is .Some(b) && b.title == "Anna B" && b.chat == ANNA && b.last.is_none()
+        assert list.next(mut client)? is .Some(d) && d.title == "Old" && d.chat == GROUP
+        assert list.next(mut client)?.is_none()
+        let same = Conversations.new()
+        assert same.next(mut client)?.is_none()
+    }
+}
+
+test "members come from a channel in pages, and from a small group at once" {
+    provide { Staged } {
+        let ask = telegore.api.channels.GetParticipants { channel: .InputChannel { channel_id: 9, access_hash: 90 }, filter: .Search { q: "" }, offset: 0, limit: PAGE, hash: 0 }
+        let more = telegore.api.channels.GetParticipants { channel: .InputChannel { channel_id: 9, access_hash: 90 }, filter: .Search { q: "" }, offset: 7, limit: PAGE, hash: 0 }
+        let admins = telegore.api.channels.GetParticipants { channel: .InputChannel { channel_id: 9, access_hash: 90 }, filter: .Admins, offset: 0, limit: PAGE, hash: 0 }
+        let some: Vec<telegore.api.ChannelParticipant> = [.ChannelParticipant { user_id: 7, date: 0 }, .Left { peer: .Channel { channel_id: 1 } }, .Me { user_id: 404, inviter_id: 1, date: 0 }, .Creator { user_id: 404, admin_rights: telegore.api.ChatAdminRights {} }, .Admin { user_id: 404, promoted_by: 1, date: 0, admin_rights: telegore.api.ChatAdminRights {} }, .Left { peer: .User { user_id: 404 } }, .Banned { peer: .User { user_id: 404 }, kicked_by: 7, date: 0, banned_rights: telegore.api.ChatBannedRights { until_date: 0 } }]
+        let group = telegore.api.ChatFull.ChatFull { id: 5, about: "", participants: .ChatParticipants { chat_id: 5, participants: [.Creator { user_id: 7 }, .ChatParticipant { user_id: 404, inviter_id: 7, date: 0 }], version: 1 }, notify_settings: telegore.api.PeerNotifySettings {} }
+        let shut = telegore.api.ChatFull.ChatFull { id: 5, about: "", participants: .Forbidden { chat_id: 5 }, notify_settings: telegore.api.PeerNotifySettings {} }
+        let steps = [
+            expect(ask, telegore.api.channels.ChannelParticipants.ChannelParticipants { count: 3, participants: some, chats: [], users: [anna()] })
+            expect(more, telegore.api.channels.ChannelParticipants.ChannelParticipants { count: 3, participants: [], chats: [], users: [] })
+            expect(admins, telegore.api.channels.ChannelParticipants.NotModified)
+            expect(telegore.api.messages.GetFullChat { chat_id: 5 }, telegore.api.messages.ChatFull { full_chat: group, chats: [], users: [anna()] })
+            expect(telegore.api.messages.GetFullChat { chat_id: 5 }, telegore.api.messages.ChatFull { full_chat: shut, chats: [], users: [] })
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 5 }
+        let all = Members.new(CLUB)
+        assert all.next(mut client)? == .Some(anna()) && all.next(mut client)?.is_none()
+        let few_admins = Members.admins(CLUB)
+        assert few_admins.next(mut client)?.is_none()
+        let few = Members.new(GROUP)
+        assert few.next(mut client)? == .Some(anna()) && few.next(mut client)?.is_none()
+        let hidden = Members.new(GROUP)
+        assert hidden.next(mut client)?.is_none()
+        let nobody = Members.new(ANNA)
+        assert (try nobody.next(mut client)).err() is .Some(.Unsupported { .. })
+    }
+}
+
+test "names are written the way people read them" {
+    assert name_of(anna()) == "Anna B" && name_of(.User { id: 1, first_name: .Some("Solo") }) == "Solo" && name_of(.Empty { id: 1 }) == ""
+    assert title_of(.Channel { channel_id: 1 }, [], [club()]) == "" && title_of(.User { user_id: 1 }, [anna()], []) == ""
+    assert title_of(.Channel { channel_id: 9 }, [], [.ChannelForbidden { id: 9, access_hash: 1, title: "Shut" }]) == "Shut"
+    assert title_of(.Chat { chat_id: 9 }, [], [.Empty { id: 9 }, club()]) == ""
+    assert place_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == .Some(.Chat { chat_id: 5 }) && id_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == 1
+    assert date_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == .Some(3) && date_of(.Empty { id: 1 }).is_none()
+    assert place_of(.Empty { id: 1 }).is_none() && text_of(.Empty { id: 1 }) == telegore.format.plain("")
+}

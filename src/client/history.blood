@@ -1,0 +1,256 @@
+namespace telegore
+
+const PAGE: i32 = 100
+
+/// Messages from the newest to the oldest, fetched as they are asked for.
+pub struct History {
+    priv place: Place
+    priv page: std.VecDeque<telegore.api.Message>
+    priv offset_id: i32 = 0
+    priv offset_date: i32 = 0
+    priv offset_rate: i32 = 0
+    priv offset_peer: telegore.api.InputPeer
+    priv over: bool = false
+}
+
+priv enum Place {
+    Chat { chat: telegore.api.InputPeer }
+    Search { chat: telegore.api.InputPeer, words: str, filter: telegore.api.MessagesFilter }
+    Everywhere { words: str }
+}
+
+/// Everything in a chat.
+pub fn History.new(chat: telegore.api.InputPeer) -> History { History.from(.Chat { chat: chat.clone() }) }
+
+/// Messages of a chat with these words, or with nothing but what `filter` says, such as photos.
+pub fn History.search(chat: telegore.api.InputPeer, words: str, filter: telegore.api.MessagesFilter) -> History {
+    History.from(.Search { chat: chat.clone(), words: words.clone(), filter: filter.clone() })
+}
+
+/// Messages with these words in any chat.
+pub fn History.everywhere(words: str) -> History { History.from(.Everywhere { words: words.clone() }) }
+
+priv fn History.from(place: Place) -> History { History { place: place.clone(), page: std.VecDeque.new(), offset_peer: .Empty } }
+
+/// Only messages before this one.
+pub fn History.before(h: History, id: i32) -> History {
+    let out = h.clone()
+    out.offset_id = id
+    out
+}
+
+/// Only messages from before this moment, in seconds since 1970.
+pub fn History.before_date(h: History, date: i32) -> History {
+    let out = h.clone()
+    out.offset_date = date
+    out
+}
+
+/// The next older message, or nothing at the beginning of the chat.
+pub fn History.next(mut h: History, mut c: Client) -> Option<telegore.api.Message> needs { Network } fails { Error } {
+    if h.page.is_empty() && !h.over { h.turn(mut c)? }
+    h.page.pop_front()
+}
+
+priv fn History.turn(mut h: History, mut c: Client) needs { Network } fails { Error } {
+    let reply = match h.place {
+        .Chat { chat } => c.call(telegore.api.messages.GetHistory { peer: chat.clone(), offset_id: h.offset_id, offset_date: h.offset_date, add_offset: 0, limit: PAGE, max_id: 0, min_id: 0, hash: 0 })?
+        .Search { chat, words, filter } => c.call(telegore.api.messages.Search { peer: chat.clone(), q: words.clone(), filter: filter.clone(), min_date: 0, max_date: h.offset_date, offset_id: h.offset_id, add_offset: 0, limit: PAGE, max_id: 0, min_id: 0, hash: 0 })?
+        .Everywhere { words } => c.call(telegore.api.messages.SearchGlobal { q: words.clone(), filter: .Empty, min_date: 0, max_date: h.offset_date, offset_rate: h.offset_rate, offset_peer: h.offset_peer.clone(), offset_id: h.offset_id, limit: PAGE })?
+    }
+    let rate: Option<i32> = match reply {
+        .Slice { next_rate, .. } => .Some(next_rate ?? 0)
+        .ChannelMessages { .. } => .Some(0)
+        _ => .None
+    }
+    let all = c.opened(reply)
+    if all.is_empty() || rate.is_none() { h.over = true }
+    if h.place is .Everywhere { .. } && rate == .Some(0) { h.over = true }
+    if all.is_empty() { return }
+    let last = all[all.len() - 1].clone()
+    if h.place is .Everywhere { .. } {
+        h.offset_rate = rate ?? 0
+        h.offset_peer = if place_of(last) is .Some(peer) { c.address(peer) ?? .Empty } else { .Empty }
+    } else {
+        if h.offset_id != 0 && id_of(last) >= h.offset_id { h.over = true }
+        h.offset_date = 0
+    }
+    h.offset_id = id_of(last)
+    for m in all { h.page.push_back(m.clone()) }
+}
+
+/// The chat a message is in.
+pub fn place_of(message: telegore.api.Message) -> Option<telegore.api.Peer> {
+    match message {
+        .Empty { peer_id, .. } => peer_id.clone()
+        .Message { peer_id, .. } => .Some(peer_id.clone())
+        .Service { peer_id, .. } => .Some(peer_id.clone())
+    }
+}
+
+/// A chat in the list of whoever is signed in.
+@derive(Eq, Show)
+pub struct Conversation {
+    pub chat: telegore.api.InputPeer
+    pub title: str
+    pub unread: i32
+    pub pinned: bool
+    pub last: Option<telegore.api.Message>
+}
+
+/// The chats of whoever is signed in, from the one with the newest message on. Bots have none.
+pub struct Conversations {
+    priv page: std.VecDeque<Conversation>
+    priv offset_date: i32 = 0
+    priv offset_id: i32 = 0
+    priv offset_peer: telegore.api.InputPeer
+    priv over: bool = false
+}
+
+pub fn Conversations.new() -> Conversations { Conversations { page: std.VecDeque.new(), offset_peer: .Empty } }
+
+pub fn Conversations.next(mut l: Conversations, mut c: Client) -> Option<Conversation> needs { Network } fails { Error } {
+    while l.page.is_empty() && !l.over { l.turn(mut c)? }
+    l.page.pop_front()
+}
+
+priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network } fails { Error } {
+    let first = l.offset_id == 0
+    let reply = c.call(telegore.api.messages.GetDialogs { exclude_pinned: !first, offset_date: l.offset_date, offset_id: l.offset_id, offset_peer: l.offset_peer.clone(), limit: PAGE, hash: 0 })?
+    let (dialogs, messages, users, chats, more) = match reply {
+        .Dialogs { dialogs, messages, users, chats, .. } => (dialogs.clone(), messages.clone(), users.clone(), chats.clone(), false)
+        .Slice { dialogs, messages, users, chats, .. } => (dialogs.clone(), messages.clone(), users.clone(), chats.clone(), true)
+        .NotModified { .. } => {
+            l.over = true
+            return
+        }
+    }
+    c.remember(users, chats)
+    let moved = false
+    for d in dialogs {
+        let .Dialog { peer, top_message, unread_count, pinned, .. } = d else { continue }
+        let .Some(chat) = c.address(peer) else { continue }
+        let last: Option<telegore.api.Message> = .None
+        for m in messages {
+            if id_of(m) == top_message && place_of(m) == .Some(peer.clone()) { last = .Some(m.clone()) }
+        }
+        if last is .Some(m) && date_of(m) is .Some(date) {
+            l.offset_date = date
+            l.offset_id = top_message
+            l.offset_peer = chat.clone()
+            moved = true
+        }
+        l.page.push_back(Conversation { chat, title: title_of(peer, users, chats), unread: unread_count, pinned, last })
+    }
+    if !more || !moved { l.over = true }
+}
+
+fn date_of(message: telegore.api.Message) -> Option<i32> {
+    match message {
+        .Empty { .. } => .None
+        .Message { date, .. } => .Some(date)
+        .Service { date, .. } => .Some(date)
+    }
+}
+
+/// The name of someone or somewhere among those a reply mentions.
+pub fn title_of(peer: telegore.api.Peer, users: Vec<telegore.api.User>, chats: Vec<telegore.api.Chat>) -> str {
+    match peer {
+        .User { user_id } => {
+            for u in users {
+                if u is .User { id, .. } && id == user_id { return name_of(u) }
+            }
+        }
+        _ => {
+            for chat in chats {
+                let (at, title) = about_chat(chat)
+                if at == peer { return title }
+            }
+        }
+    }
+    ""
+}
+
+/// Where a chat is and what it is called.
+fn about_chat(chat: telegore.api.Chat) -> (telegore.api.Peer, str) {
+    match chat {
+        .Empty { id } => (.Chat { chat_id: id }, "")
+        .Chat { id, title, .. } | .Forbidden { id, title } => (.Chat { chat_id: id }, title.clone())
+        .Channel { id, title, .. } | .ChannelForbidden { id, title, .. } | .Community { id, title, .. } | .CommunityForbidden { id, title, .. } => (.Channel { channel_id: id }, title.clone())
+    }
+}
+
+/// First and last name. Nothing for an account that is gone.
+pub fn name_of(user: telegore.api.User) -> str {
+    let .User { first_name, last_name, .. } = user else { return "" }
+    let first = first_name ?? ""
+    let last = last_name ?? ""
+    if first.is_empty() || last.is_empty() { "$first$last" } else { "$first $last" }
+}
+
+/// The people in a group or channel, fetched as they are asked for.
+pub struct Members {
+    priv chat: telegore.api.InputPeer
+    priv filter: telegore.api.ChannelParticipantsFilter
+    priv page: std.VecDeque<telegore.api.User>
+    priv offset: i32 = 0
+    priv over: bool = false
+}
+
+pub fn Members.new(chat: telegore.api.InputPeer) -> Members { Members.search(chat, "") }
+
+/// Only those with these letters in their name. Small groups give everyone.
+pub fn Members.search(chat: telegore.api.InputPeer, words: str) -> Members { Members { chat: chat.clone(), filter: .Search { q: words.clone() }, page: std.VecDeque.new() } }
+
+/// Only those who run a channel. Small groups give everyone.
+pub fn Members.admins(chat: telegore.api.InputPeer) -> Members { Members { chat: chat.clone(), filter: .Admins, page: std.VecDeque.new() } }
+
+pub fn Members.next(mut m: Members, mut c: Client) -> Option<telegore.api.User> needs { Network } fails { Error } {
+    while m.page.is_empty() && !m.over { m.turn(mut c)? }
+    m.page.pop_front()
+}
+
+priv fn Members.turn(mut m: Members, mut c: Client) needs { Network } fails { Error } {
+    if m.chat is .Chat { chat_id } {
+        m.over = true
+        let full = c.call(telegore.api.messages.GetFullChat { chat_id })?
+        c.remember(full.users, full.chats)
+        let .ChatFull { participants: .ChatParticipants { participants, .. }, .. } = full.full_chat else { return }
+        for p in participants {
+            let id = match p {
+                .ChatParticipant { user_id, .. } => user_id
+                .Creator { user_id, .. } => user_id
+                .Admin { user_id, .. } => user_id
+            }
+            m.take(id, full.users)
+        }
+        return
+    }
+    let .Some(channel) = channel_of(m.chat) else { fail .Unsupported { what: "members of a person" } }
+    let reply = c.call(telegore.api.channels.GetParticipants { channel, filter: m.filter.clone(), offset: m.offset, limit: PAGE, hash: 0 })?
+    let .ChannelParticipants { participants, users, chats, .. } = reply else {
+        m.over = true
+        return
+    }
+    c.remember(users, chats)
+    m.offset += participants.len().to_i32()
+    if participants.is_empty() { m.over = true }
+    for p in participants {
+        let id = match p {
+            .ChannelParticipant { user_id, .. } => user_id
+            .Me { user_id, .. } => user_id
+            .Creator { user_id, .. } => user_id
+            .Admin { user_id, .. } => user_id
+            .Banned { peer: .User { user_id }, .. } => user_id
+            .Left { peer: .User { user_id } } => user_id
+            _ => continue
+        }
+        m.take(id, users)
+    }
+}
+
+priv fn Members.take(mut m: Members, id: i64, users: Vec<telegore.api.User>) {
+    for u in users {
+        if u is .User { id: found, .. } && found == id { m.page.push_back(u.clone()) }
+    }
+}
