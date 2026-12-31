@@ -12,7 +12,7 @@
 
 **Why** Telegram promises neither order nor delivery, and tells the results of a call only in its reply. A program that saves its place too early would lose updates, and one that is not told about a loss would trust an incomplete history. Without a network the order can be tested with every kind of gap.
 
-**Where** `src/client/feed.blood`, `src/client/updates.blood`, `src/client/place.blood`, `src/client/client.blood`, `src/client/client_tests.blood`, `src/client/error.blood`, `src/client/messages.blood`, `src/client/groups.blood`, `src/client/history.blood`, `src/client/sign_in.blood`, `src/mtproto/exchange.blood`, `src/mtproto/session.blood`, `src/mtproto/server_tests.blood`, `examples/echo.blood`
+**Where** `src/client/feed.blood`, `src/client/updates.blood`, `src/client/place.blood`, `src/client/client.blood`, `src/client/client_tests.blood`, `src/client/error.blood`, `src/client/messages.blood`, `src/client/groups.blood`, `src/client/history.blood`, `src/client/sign_in.blood`, `src/mtproto/exchange.blood`, `src/mtproto/session.blood`, `src/mtproto/session_tests.blood`, `src/mtproto/server_tests.blood`, `examples/echo.blood`
 
 **Tests** `src/client/feed_tests.blood` plays gaps, repeats and 300 random orders. `src/client/updates_tests.blood` does it with a server, a broken connection and a silent one.
 

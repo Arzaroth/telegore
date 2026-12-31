@@ -180,3 +180,20 @@ test "a change that Telegram never finishes is given up" {
         assert (try client.clear(ANNA, false)).err() is .Some(.Unsupported { .. }) && (try client.unpin_all(ANNA)).err() is .Some(.Unsupported { .. })
     }
 }
+
+test "what is said while Telegram is asked is not told twice" {
+    provide { Staged } {
+        let club_says = telegore.api.updates.ChannelDifference.ChannelDifference { final: true, pts: 41, new_messages: [said(41, "", .Channel { channel_id: 9 })], other_updates: [], chats: [club()], users: [] }
+        let whole = telegore.api.updates.Difference.Difference { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [anna()], state: state(11, 1) }
+        let steps = [push(boxed([came(11), came(12)], 0), whole), push(boxed([came_in_club(41), came_in_club(42)], 0), club_says)]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 2 }
+        client.remember([], [club()])
+        let place = start()
+        place.channels.insert(9, 40)
+        place.behind = [9]
+        client.follow(.Some(place))?
+        assert heard(mut client, 5)? == .Some(11) && heard(mut client, 5)? == .Some(12) && heard(mut client, 5)? == .Some(41) && heard(mut client, 5)? == .Some(42)
+        assert client.next(0)?.is_none() && client.place().pts == 12 && client.place().channels.get_cloned(9) == .Some(42)
+    }
+}

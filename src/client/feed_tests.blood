@@ -230,3 +230,28 @@ test "a place survives as bytes" {
     assert Place.from_bytes(kept) == .Some(p) && Place.from_bytes(start().to_bytes()) == .Some(start())
     assert Place.from_bytes(kept[..kept.len() - 1]).is_none() && Place.from_bytes([]).is_none() && Place.from_bytes(b"nonsense that is long enough to be one..").is_none()
 }
+
+test "a container that comes twice tells what does not count once" {
+    let f = Feed.from(start())
+    f.take(boxed([came_in_club(5)], 0), 0)
+    let read = telegore.api.Update.ReadChannelInbox { channel_id: 9, max_id: 1, still_unread_count: 0, pts: 5 }
+    f.take(boxed([read.clone()], 2), 0)
+    f.take(boxed([read], 2), 0)
+    assert ready(mut f) == [5, 0]
+}
+
+test "a page that leads nowhere is not told" {
+    let f = Feed.from(start())
+    f.fill(.Slice { new_messages: [said(9, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [], intermediate_state: telegore.api.updates.State { pts: 10, qts: 5, date: 100, seq: 1, unread_count: 0 } }, 0)
+    f.take(boxed([came_in_club(5)], 0), 0)
+    f.fill_channel(9, .ChannelDifference { final: false, pts: 5, new_messages: [said(5, "", .Channel { channel_id: 9 })], other_updates: [], chats: [], users: [] }, 0)
+    assert ready(mut f) == [5] && f.asks.get_cloned(9) == .Some(RETRY_NS)
+}
+
+test "a channel first heard of as too long is not lost on the way" {
+    let f = Feed.from(start())
+    f.take(boxed([came(11)], 0), 0)
+    f.take(boxed([.ChannelTooLong { channel_id: 8, pts: .Some(50) }], 0), 0)
+    let _ = f.pop()
+    assert Place.from_bytes(f.place().to_bytes()) is .Some(p) && p.pts == 11 && p.behind == [8]
+}

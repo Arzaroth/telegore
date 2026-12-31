@@ -35,7 +35,10 @@ pub fn Client.next(mut c: Client, seconds: u64) -> Option<telegore.api.Update> n
         }
         let now = std.sys.Clock.now()
         if (!asked || now < deadline) && c.feed.ripe(now) is .Some(lane) {
-            c.catch_up(lane)?
+            c.feed.asking = true
+            let answered = try c.catch_up(lane)
+            c.feed.asking = false
+            if answered is .Err(e) { fail e.clone() }
             asked = true
             continue
         }
@@ -73,7 +76,7 @@ fn Client.take_in(mut c: Client, updates: telegore.api.Updates) needs { std.sys.
 /// Takes in the updates that a reply holds, after those that came before it. Telegram tells them
 /// nowhere else.
 fn Client.overhear(mut c: Client, reply: Vec<u8>) needs { std.sys.Clock } {
-    if !c.feed.following { return }
+    if !c.feed.following || c.feed.asking { return }
     if (try c.listen()).is_err() { c.feed.ask(ACCOUNT, 0) }
     if held_in<telegore.api.Updates>(reply) is .Some(updates) {
         c.take_in(updates)

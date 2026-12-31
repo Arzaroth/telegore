@@ -13,6 +13,8 @@ const RETRY_NS: u64 = 5_000_000_000
 /// Puts updates in order and says when some are missing. It asks for nothing itself.
 struct Feed {
     following: bool = false
+    /// Telegram is being asked. What it says meanwhile waits until the answer is in.
+    asking: bool = false
     /// What arrived, and what the program took.
     seen: Place
     given: Place
@@ -81,12 +83,13 @@ fn Feed.take(mut f: Feed, updates: telegore.api.Updates, now: u64) {
     }
 }
 
-/// Telegram counts the containers for the sake of updates that have no lane. The others go ahead.
+/// Telegram counts the containers for the sake of updates that do not count themselves. The others
+/// go ahead.
 priv fn Feed.open(mut f: Feed, c: Container, now: u64) {
     let laned: Vec<telegore.api.Update> = []
     let rest: Vec<telegore.api.Update> = []
     for u in c.updates {
-        if u is .ChannelTooLong { .. } || turn_of(u).is_some() { laned.push(u.clone()) } else { rest.push(u.clone()) }
+        if u is .ChannelTooLong { .. } || (turn_of(u) is .Some((_, _, count)) && count > 0) { laned.push(u.clone()) } else { rest.push(u.clone()) }
     }
     f.apply(laned, now)
     if c.start == 0 {
@@ -142,6 +145,7 @@ priv fn Feed.skip(mut f: Feed, channel: i64, pts: Option<i32>, update: telegore.
     if f.seen.channels.contains(channel) {
         f.ask(channel, now)
     } else if pts is .Some(at) {
+        f.given.channels.insert(channel, at)
         f.reach(channel, at, .Some(update.clone()))
     } else {
         f.put(Item { update: .Some(update.clone()) })
@@ -322,8 +326,12 @@ fn Feed.fill(mut f: Feed, difference: telegore.api.updates.Difference, now: u64)
         }
         .Slice { new_messages, new_encrypted_messages, other_updates, intermediate_state: next, .. } => {
             let stuck = next.pts == f.seen.pts && next.qts == f.seen.qts && next.date == f.seen.date && next.seq == f.seen.seq
-            f.arrive(new_messages, new_encrypted_messages, other_updates, next, now)
-            if stuck { f.postpone(ACCOUNT, now) } else { f.ask(ACCOUNT, now) }
+            if stuck {
+                f.postpone(ACCOUNT, now)
+            } else {
+                f.arrive(new_messages, new_encrypted_messages, other_updates, next, now)
+                f.ask(ACCOUNT, now)
+            }
         }
     }
     f.ask(ACCOUNT, now + SILENCE_NS)
@@ -372,6 +380,7 @@ fn Feed.fill_channel(mut f: Feed, channel: i64, difference: telegore.api.updates
             f.reach(channel, pts, .Some(.ChannelTooLong { channel_id: channel, pts: .Some(pts) }))
             final
         }
+        .ChannelDifference { final, pts, .. } if !final && before == .Some(pts) => false
         .ChannelDifference { final, pts, new_messages, other_updates, .. } => {
             let mine: Vec<telegore.api.Update> = []
             for message in new_messages { mine.push(.NewChannelMessage { message: message.clone(), pts, pts_count: 0 }) }
