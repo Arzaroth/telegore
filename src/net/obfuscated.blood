@@ -1,0 +1,66 @@
+namespace telegore.net
+
+const PADDED: u32 = 0xdddd_dddd
+
+pub fn Link.obfuscated(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+    Link.disguised(address, [], 0, false)?
+}
+
+pub fn Link.proxy(address: std.sys.SocketAddr, secret: [u8], dc: i32) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+    if dc == 0 || dc < -32_767 || dc > 32_767 { fail .InvalidProxy }
+    if secret.len() == 16 { return Link.disguised(address, secret, dc, false)? }
+    if secret.len() == 17 && secret[0] == 0xdd { return Link.disguised(address, secret[1..], dc, true)? }
+    fail .InvalidProxy
+}
+
+fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { LinkError } {
+    std.sys.Random.bytes(n) catch { _ => fail .NoRandomness }
+}
+
+fn allowed(bytes: [u8]) -> bool requires bytes.len() >= 8 {
+    if bytes[0] == 0xef || std.bytes.load_u32_le(bytes, 4) == 0 { return false }
+    match std.bytes.load_u32_le(bytes, 0) {
+        0x4441_4548 | 0x5453_4f50 | 0x2054_4547 | 0x4954_504f | 0x0201_0316 | 0xdddd_dddd | 0xeeee_eeee => false
+        _ => true
+    }
+}
+
+priv fn stream(seed: [u8], secret: [u8]) -> telegore.crypto.CtrStream requires seed.len() == 48 {
+    if secret.len() == 0 { return telegore.crypto.CtrStream.new(seed[..32], seed[32..]) }
+    let bytes = std.bytes.Bytes.with_capacity(48)
+    bytes.push_bytes(seed[..32])
+    bytes.push_bytes(secret)
+    telegore.crypto.CtrStream.new(std.crypto.sha256(bytes), seed[32..])
+}
+
+fn initialize(mut hello: Vec<u8>, secret: [u8], dc: i32, padded: bool) -> (telegore.crypto.CtrStream, telegore.crypto.CtrStream) requires hello.len() == 64 {
+    let reverse = [hello[55 - i] for i in 0..48]
+    let outgoing = stream(hello.view_of()[8..56], secret)
+    let incoming = stream(reverse, secret)
+    let sealed = std.bytes.Bytes.with_capacity(64)
+    sealed.push_bytes(hello.view_of()[..56])
+    sealed.push_u32_le(if padded { PADDED } else { INTERMEDIATE })
+    if dc == 0 { sealed.push_bytes(hello.view_of()[60..62]) } else { sealed.push_u16_le(dc.to_u16()) }
+    sealed.push_bytes(hello.view_of()[62..])
+    outgoing.apply(mut sealed.slice_mut(0, 64))
+    for i in 56..64 { hello[i] = sealed.view_of()[i] }
+    (outgoing, incoming)
+}
+
+fn apply(mut state: Option<telegore.crypto.CtrStream>, mut bytes: [u8]) {
+    if state.take() is .Some(stream) {
+        stream.apply(mut bytes)
+        state = .Some(stream)
+    }
+}
+
+fn unpadded(body: [u8]) -> u64 fails { LinkError } requires body.len() >= 4 {
+    if body.len() < 20 { return 4 }
+    if std.bytes.load_u64_le(body, 0) == 0 {
+        let size = 20 + std.bytes.load_u32_le(body, 16).to_u64()
+        if size > body.len() || body.len() - size > 15 { fail .Malformed }
+        return size
+    }
+    if body.len() < 24 { fail .Malformed }
+    body.len() - (body.len() - 24) % 16
+}

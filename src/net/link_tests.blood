@@ -18,7 +18,7 @@ priv fn begin() -> (Link, std.os.Fd) needs { Wire } fails { std.sys.IoError, Lin
 }
 
 test "packets are framed on the way out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let (link, server) = begin()?
         defer std.sys.Net.close_quiet(move server)
         defer Link.close(move link)
