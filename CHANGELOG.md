@@ -15,4 +15,6 @@
 - Read histories, search results, the list of chats and members page by page.
 - Join, leave and moderate groups and channels.
 - Buttons, inline results and commands for bots.
-- Receive what Telegram says unasked with `Client.next_update`.
+- Hear what happens in the account, in order and once, and go on from the same place after
+  a restart.
+- Notice a connection that died in silence.

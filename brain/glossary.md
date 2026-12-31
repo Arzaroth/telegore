@@ -14,8 +14,10 @@
 - **Exchange**: a session together with its unanswered calls.
 - **Handshake**: the steps that end in an authorization key.
 - **Identity**: what a client keeps to come back without a handshake or sign-in.
+- **Lane**: updates that are counted together, such as those of one channel.
 - **Link**: a TCP connection that carries whole packets.
 - **MTProto**: Telegram's protocol for encrypted messages between client and server.
+- **Place**: how far a program is in every lane.
 - **Remote file**: what Telegram needs to find a file, and the message it came from.
 - **Salt**: a number the server changes every half hour and expects in each packet.
 - **Session**: one conversation under a key, with its own message ids.

@@ -1,0 +1,23 @@
+/// A bot that repeats what people write to it, until it is stopped. It needs TELEGORE_API_ID,
+/// TELEGORE_API_HASH and TELEGORE_BOT, the bot's token, and uses the test servers unless
+/// TELEGORE_REAL is set.
+namespace examples.echo
+
+pub fn main() needs { telegore.Network, std.sys.Env, std.sys.Stdio } fails { telegore.Error, std.sys.IoError } {
+    let client = telegore.Client.connect(telegore.Options {
+        api_id: (std.text.parse_i64(setting("TELEGORE_API_ID")) ?? 0).to_i32()
+        api_hash: setting("TELEGORE_API_HASH")
+        testing: std.sys.Env.var_non_empty("TELEGORE_REAL").is_none()
+    }, .None)?
+    defer telegore.Client.close(move client)
+    let _ = client.sign_in_bot(setting("TELEGORE_BOT"))?
+    std.sys.Stdio.write_out("listening\n")?
+    loop {
+        let .Some(.NewMessage { message, .. }) = client.next(60)? else { continue }
+        let text = telegore.text_of(message)
+        if message is .Message { out, .. } && out || text.text.is_empty() { continue }
+        if client.writer_of(message) is .Some(writer) { let _ = client.send(writer, telegore.Outgoing.of(text))? }
+    }
+}
+
+priv fn setting(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }

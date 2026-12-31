@@ -55,8 +55,9 @@ yardstick for complete.
 
 ## 4 - Updates
 
-- [ ] A stream of updates in order, with gaps filled in after a break.
-- [ ] Remember the place in the stream across restarts.
+- [x] A stream of updates in order, with gaps filled in after a break.
+      _Decided: [counted in lanes](brain/decisions/DEC-20261231-a4f6d2-updates-in-lanes.md)._
+- [x] Remember the place in the stream across restarts.
 
 ## Later
 
