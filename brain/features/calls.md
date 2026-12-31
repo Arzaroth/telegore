@@ -21,8 +21,9 @@ keeps its port. The client checks the response before sending the obfuscation
 greeting. A packet can span several frames, and a frame can carry several packets.
 [Control frames](../decisions/DEC-20261231-919a6d-websocket.md) stay outside the
 MTProto stream. After sending the upgrade request the client waits up to ten seconds for
-the response headers, with an 8 KiB limit. A pong or close reply that cannot be
-sent by the receive deadline retires the link.
+the response headers, with an 8 KiB limit. Pong and close replies can go out immediately.
+If a reply would block, the client waits only until the receive deadline and
+retires the link on timeout.
 
 Reconnections, sign-in moves and file transfers keep the route. An unsupported
 proxy secret format fails before the connection opens. The [transport](../decisions/DEC-20261231-45f9b1-obfuscated-transport.md)
