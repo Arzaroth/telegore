@@ -117,6 +117,9 @@ test "the CDN cannot pass off the start of a file as the whole" {
         assert found.err() is .Some(.Unverified)
         let whole = through_cdn([start], sent_to_cdn([hash_of(hidden[..5], 0)]), [refused(400, "OFFSET_INVALID")], unsized())?
         assert whole is .Ok(bytes) && bytes == b"blood".to_vec()
+        let original = expect(ask_block(place([1]), 0, BLOCK_MAX), block(b"bloodmoon"))
+        let expired = through_cdn([expect(ask_cdn(0), copy(hidden[..5]))], sent_to_cdn([hash_of(hidden[..5], 0)]), [refused(400, "FILE_TOKEN_INVALID"), original], unsized())?
+        assert expired is .Ok(bytes) && bytes == b"bloodmoon".to_vec()
     }
 }
 

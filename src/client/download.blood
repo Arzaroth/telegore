@@ -224,7 +224,7 @@ priv fn Cdn.verify(mut n: Cdn, mut c: Client, home: i32, offset: u64, bytes: Vec
 priv fn Cdn.goes_on(mut n: Cdn, mut c: Client, home: i32, end: u64) -> bool needs { Network } fails { Error } {
     if n.hashes.contains(end) { return true }
     let more = c.call_in(home, telegore.api.upload.GetCdnFileHashes { file_token: n.token.clone(), offset: end.to_i64() }) catch {
-        Error.Refused { code, .. } if code == 400 => return false
+        Error.Refused { reason, .. } if reason == "OFFSET_INVALID" => return false
         e => fail e
     }
     for h in more {
