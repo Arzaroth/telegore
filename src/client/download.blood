@@ -60,6 +60,15 @@ fn block_for(start: u64, end: Option<u64>) -> u64 {
 
 /// The next bytes in order, or nothing at the end.
 pub fn Download.next(mut d: Download, mut c: Client) -> Option<Vec<u8>> needs { Network } fails { Error } {
+    d.advance(mut c) catch {
+        e => {
+            d.stop(mut c)
+            fail e
+        }
+    }
+}
+
+priv fn Download.advance(mut d: Download, mut c: Client) -> Option<Vec<u8>> needs { Network } fails { Error } {
     loop {
         if d.end is .Some(end) && d.at >= end { return .None }
         if d.over {
@@ -69,8 +78,10 @@ pub fn Download.next(mut d: Download, mut c: Client) -> Option<Vec<u8>> needs { 
         let offset = d.at / d.block * d.block
         let got = if d.cdn.is_some() { d.from_cdn(mut c, offset)? } else { d.from_master(mut c)? }
         let .Some(bytes) = got else { continue }
+        if bytes.len() > d.block { fail .WrongSize { expected: d.block, got: bytes.len() } }
         d.detours = 0
         d.over = bytes.len() < d.block
+        if d.over { d.stop(mut c) }
         let from = std.num.min(d.at - offset, bytes.len())
         let to = if d.end is .Some(end) { std.num.min(end - offset, bytes.len()) } else { bytes.len() }
         if from >= to { continue }
@@ -122,7 +133,7 @@ priv fn Download.from_master(mut d: Download, mut c: Client) -> Option<Vec<u8>> 
 
 /// Keeps several blocks on their way, but only one while nobody knows where the file ends.
 priv fn Download.ask(mut d: Download, mut c: Client) needs { Network } fails { Error } {
-    let most = if d.end.is_some() { std.num.max(c.options.parts_at_once, 1) } else { 1 }
+    let most = if d.file.size.is_some() { std.num.max(c.options.parts_at_once, 1) } else { 1 }
     while d.asked.len() < most {
         if d.end is .Some(end) && d.ask_at >= end { return }
         let method = telegore.api.upload.GetFile { cdn_supported: true, location: d.file.location.clone(), offset: d.ask_at.to_i64(), limit: d.block.to_i32() }
@@ -155,14 +166,16 @@ priv fn Download.turn(mut d: Download, mut c: Client, what: str) fails { Error }
 }
 
 priv fn Download.from_cdn(mut d: Download, mut c: Client, offset: u64) -> Option<Vec<u8>> needs { Network } fails { Error } {
-    let .Some(cdn) = d.cdn.clone() else { return .None }
-    let bytes = cdn.fetch(mut c, d.file.dc, offset) catch {
+    let .Some(cdn) = std.mem.replace(mut d.cdn, .None) else { return .None }
+    let bytes = cdn.fetch(mut c, d.file, offset) catch {
         Error.Refused { code, reason } if reason == "FILE_TOKEN_INVALID" || reason == "REQUEST_TOKEN_INVALID" => {
             d.turn(mut c, "a CDN that keeps sending back")?
-            d.cdn = .None
             return .None
         }
-        e => fail e
+        e => {
+            d.cdn = .Some(cdn)
+            fail e
+        }
     }
     d.cdn = .Some(cdn)
     .Some(bytes)
@@ -172,11 +185,12 @@ priv fn Cdn.learn(mut n: Cdn, hashes: Vec<telegore.api.FileHash>) {
     for h in hashes { n.hashes.insert(h.offset.to_u64(), h.clone()) }
 }
 
-priv fn Cdn.fetch(mut n: Cdn, mut c: Client, home: i32, offset: u64) -> Vec<u8> needs { Network } fails { Error } {
+priv fn Cdn.fetch(mut n: Cdn, mut c: Client, file: RemoteFile, offset: u64) -> Vec<u8> needs { Network } fails { Error } {
     for _ in 0..DETOURS {
         match c.call_cdn(n.dc, telegore.api.upload.GetCdnFile { file_token: n.token.clone(), offset: offset.to_i64(), limit: BLOCK_MAX.to_i32() })? {
             .CdnFile { bytes } => {
-                n.verify(mut c, home, offset, bytes)?
+                n.verify(mut c, file.dc, offset, bytes)?
+                if bytes.len() < BLOCK_MAX && file.size.is_none() && n.goes_on(mut c, file.dc, offset + bytes.len())? { fail .Unverified }
                 let clear = bytes.clone()
                 let iv = n.iv.clone()
                 let block = (offset / 16).to_u32()
@@ -185,7 +199,7 @@ priv fn Cdn.fetch(mut n: Cdn, mut c: Client, home: i32, offset: u64) -> Vec<u8> 
                 stream.apply(mut clear)
                 return clear
             }
-            .ReuploadNeeded { request_token } => n.learn(c.call_in(home, telegore.api.upload.ReuploadCdnFile { file_token: n.token.clone(), request_token: request_token.clone() })?)
+            .ReuploadNeeded { request_token } => n.learn(c.call_in(file.dc, telegore.api.upload.ReuploadCdnFile { file_token: n.token.clone(), request_token: request_token.clone() })?)
         }
     }
     fail .Unsupported { what: "a CDN that never has the file" }
@@ -198,10 +212,23 @@ priv fn Cdn.verify(mut n: Cdn, mut c: Client, home: i32, offset: u64, bytes: Vec
         if !n.hashes.contains(offset + at) {
             n.learn(c.call_in(home, telegore.api.upload.GetCdnFileHashes { file_token: n.token.clone(), offset: (offset + at).to_i64() })?)
         }
-        let .Some(h) = n.hashes.get_cloned(offset + at) else { fail .Unverified }
+        let .Some(h) = n.hashes.remove(offset + at) else { fail .Unverified }
         let size = h.limit.to_u64()
         if h.limit <= 0 || size > bytes.len() - at { fail .Unverified }
         if std.crypto.sha256(bytes[at..at + size]) != h.hash { fail .Unverified }
         at += size
     }
+}
+
+/// Whether the original has more, so that the CDN cannot pass off a part as the whole.
+priv fn Cdn.goes_on(mut n: Cdn, mut c: Client, home: i32, end: u64) -> bool needs { Network } fails { Error } {
+    if n.hashes.contains(end) { return true }
+    let more = c.call_in(home, telegore.api.upload.GetCdnFileHashes { file_token: n.token.clone(), offset: end.to_i64() }) catch {
+        Error.Refused { code, .. } if code == 400 => return false
+        e => fail e
+    }
+    for h in more {
+        if h.offset.to_u64() + h.limit.to_u64() > end { return true }
+    }
+    false
 }

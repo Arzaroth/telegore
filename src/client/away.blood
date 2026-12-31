@@ -9,11 +9,13 @@ pub struct Centre {
 /// A connection besides the main one, to a data centre that holds files.
 priv linear struct Away {
     dc: i32
+    /// Not signed in, and never to be asked anything but for its copies of files.
+    cdn: bool
     client: Client
 }
 
 fn Away.close(move a: Away) needs { Network } {
-    let Away { client, dc: _ } = move a
+    let Away { client, dc: _, cdn: _ } = move a
     Client.close(move client)
 }
 
@@ -39,38 +41,39 @@ fn Client.reply_in(mut c: Client, dc: i32, number: u64) -> Vec<u8> needs { Netwo
 
 fn Client.forget_in(mut c: Client, dc: i32, number: u64) {
     if dc == c.identity.dc { c.exchange.forget(number) }
-    if c.place_of(dc) is .Some(at) { c.away[at].client.exchange.forget(number) }
+    if c.place_of(dc, false) is .Some(at) { c.away[at].client.exchange.forget(number) }
 }
 
-priv fn Client.place_of(c: Client, dc: i32) -> Option<u64> {
+priv fn Client.place_of(c: Client, dc: i32, cdn: bool) -> Option<u64> {
     for i in 0..c.away.len_linear() {
-        if c.away[i].dc == dc { return .Some(i) }
+        if c.away[i].dc == dc && c.away[i].cdn == cdn { return .Some(i) }
     }
     .None
 }
 
 /// Where in `away` the connection to `dc` is. A new one is signed in with a pass from home.
 priv fn Client.visit(mut c: Client, dc: i32) -> u64 needs { Network } fails { Error } {
-    if c.place_of(dc) is .Some(at) { return at }
+    if c.place_of(dc, false) is .Some(at) { return at }
     let pass = c.call(telegore.api.auth.ExportAuthorization { dc_id: dc })?
     let client = Client.connect(c.elsewhere(dc), .None)?
     errdefer Client.close(move client)
     let _ = client.call(telegore.api.auth.ImportAuthorization { id: pass.id, bytes: pass.bytes })?
-    c.away.push_linear(Away { dc, client: move client })
+    c.away.push_linear(Away { dc, cdn: false, client: move client })
     c.away.len_linear() - 1
 }
 
 /// The same for a data centre of the CDN, which has keys of its own and must not learn who asks.
 priv fn Client.visit_cdn(mut c: Client, dc: i32) -> u64 needs { Network } fails { Error } {
-    if c.place_of(dc) is .Some(at) { return at }
+    if c.place_of(dc, true) is .Some(at) { return at }
     let config = c.call(telegore.api.help.GetConfig {})?
     let options = c.elsewhere(dc)
-    options.keys = []
+    let keys: Vec<telegore.crypto.RsaKey> = []
+    options.centres = []
     options.device = "n/a"
     options.system = "n/a"
     for key in c.call(telegore.api.help.GetCdnConfig {})?.public_keys {
         if key.dc_id != dc { continue }
-        if telegore.crypto.RsaKey.from_pem(key.public_key) is .Some(k) { options.keys.push(k) }
+        if telegore.crypto.RsaKey.from_pem(key.public_key) is .Some(k) { keys.push(k) }
     }
     for o in config.dc_options {
         if o.cdn && o.id == dc && !o.ipv6 && !o.tcpo_only {
@@ -78,8 +81,8 @@ priv fn Client.visit_cdn(mut c: Client, dc: i32) -> u64 needs { Network } fails 
             options.centres.push(Centre { dc, address })
         }
     }
-    let client = Client.connect(options, .None)?
-    c.away.push_linear(Away { dc, client: move client })
+    let client = Client.connect_to(options, dc, options.testing, keys, .None)?
+    c.away.push_linear(Away { dc, cdn: true, client: move client })
     c.away.len_linear() - 1
 }
 

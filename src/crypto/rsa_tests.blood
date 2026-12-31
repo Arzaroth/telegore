@@ -3,5 +3,9 @@ namespace telegore.crypto
 test "a PEM file holds a key, and anything else does not" {
     let pem = telegore.mtproto.Server.pem()
     assert RsaKey.from_pem(pem) is .Some(key) && key.fingerprint == telegore.mtproto.Server.keys()[1].fingerprint
+    let short = std.enc.hex_decode_vec("3082010a0282010100") ?? []
+    short.append_copy(Vec.filled(255, 0u8))
+    for b in [0x0fu8, 2, 3, 1, 0, 1] { short.push(b) }
+    assert RsaKey.from_pem(std.enc.base64_str(short, .Standard)).is_none()
     assert RsaKey.from_pem("").is_none() && RsaKey.from_pem("?").is_none() && RsaKey.from_pem(pem.replace("AQAB", "AQAC")).is_none()
 }

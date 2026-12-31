@@ -27,6 +27,7 @@ pub fn RsaKey.from_pem(pem: str) -> Option<RsaKey> {
     }
     let der = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => return .None }
     if der.len() != 270 || der[..9] != [0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x01, 0x01, 0x00] || der[265..] != [0x02, 0x03, 0x01, 0x00, 0x01] { return .None }
+    if der[9] < 0x80 { return .None }
     RsaKey.new(der[9..265])
 }
 

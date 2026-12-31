@@ -84,6 +84,7 @@ priv fn Client.message(mut c: Client, chat: telegore.api.InputPeer, id: i32) -> 
     let wanted: Vec<telegore.api.InputMessage> = [.ID { id }]
     let reply = match chat {
         .Channel { channel_id, access_hash } => c.call(telegore.api.channels.GetMessages { channel: .InputChannel { channel_id, access_hash }, id: wanted })?
+        .ChannelFromMessage { peer, msg_id, channel_id } => c.call(telegore.api.channels.GetMessages { channel: .FromMessage { peer: peer.get().clone(), msg_id, channel_id }, id: wanted })?
         _ => c.call(telegore.api.messages.GetMessages { id: wanted })?
     }
     match reply {

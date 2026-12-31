@@ -72,9 +72,9 @@ pub fn Exchange.unanswered(x: Exchange) -> u64 { x.sent.len() + x.postponed.len(
 pub fn Exchange.forget(mut x: Exchange, number: u64) {
     let _ = x.outcomes.remove(number)
     x.postponed = x.postponed.filter { c => c.number != number }
-    for (message, c) in x.sent.entries_cloned() {
-        if c.number == number { let _ = x.sent.remove(message) }
-    }
+    let found: Option<i64> = .None
+    x.sent.for_each() { message, c => if c.number == number { found = .Some(message) } }
+    if found is .Some(message) { let _ = x.sent.remove(message) }
 }
 
 pub fn Exchange.forget_all(mut x: Exchange) {

@@ -22,6 +22,7 @@ pub fn Upload.new(name: str, size: Option<u64>) -> Upload needs { std.sys.Random
 
 /// Takes the next bytes and sends every part that is full. Waits when enough parts are on their way.
 pub fn Upload.push(mut u: Upload, mut c: Client, bytes: [u8]) needs { Network } fails { Error } {
+    if u.size is .Some(size) && bytes.len() > size - u.taken { fail .WrongSize { expected: size, got: u.taken + bytes.len() } }
     let rest = bytes
     while !rest.is_empty() {
         if u.buffer.len() == PART { u.send_part(mut c, false)? }
@@ -34,6 +35,22 @@ pub fn Upload.push(mut u: Upload, mut c: Client, bytes: [u8]) needs { Network } 
 
 /// Sends what is left and waits until Telegram has everything. The result goes into a message.
 pub fn Upload.finish(move u: Upload, mut c: Client) -> telegore.api.InputFile needs { Network } fails { Error } {
+    let mine = move u
+    mine.complete(mut c) catch {
+        e => {
+            Upload.stop(move mine, mut c)
+            fail e
+        }
+    }
+}
+
+/// Gives up. Telegram drops the parts it has after a while.
+pub fn Upload.stop(move u: Upload, mut c: Client) {
+    let mine = move u
+    while mine.waiting.pop_front() is .Some(number) { c.exchange.forget(number) }
+}
+
+priv fn Upload.complete(mut u: Upload, mut c: Client) -> telegore.api.InputFile needs { Network } fails { Error } {
     if u.size is .Some(size) && size != u.taken { fail .WrongSize { expected: size, got: u.taken } }
     if u.taken == 0 { fail .WrongSize { expected: 1, got: 0 } }
     u.send_part(mut c, true)?
@@ -45,14 +62,19 @@ pub fn Upload.finish(move u: Upload, mut c: Client) -> telegore.api.InputFile ne
 /// Uploads bytes that are all in memory.
 pub fn Client.upload(mut c: Client, name: str, bytes: [u8]) -> telegore.api.InputFile needs { Network } fails { Error } {
     let u = Upload.new(name, .Some(bytes.len()))?
-    u.push(mut c, bytes)?
+    u.push(mut c, bytes) catch {
+        e => {
+            Upload.stop(move u, mut c)
+            fail e
+        }
+    }
     Upload.finish(move u, mut c)?
 }
 
 priv fn Upload.is_big(u: Upload) -> bool { if u.size is .Some(size) { size > SMALL_MAX } else { true } }
 
 priv fn Upload.send_part(mut u: Upload, mut c: Client, last: bool) needs { Network } fails { Error } {
-    while u.waiting.len() >= c.options.parts_at_once { u.confirm(mut c)? }
+    while u.waiting.len() >= std.num.max(c.options.parts_at_once, 1) { u.confirm(mut c)? }
     let bytes = std.mem.replace(mut u.buffer, std.bytes.Bytes.new()).into_vec()
     let dc = c.identity.dc
     let number = if u.is_big() {

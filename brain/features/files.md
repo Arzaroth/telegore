@@ -33,7 +33,10 @@ What can happen on the way:
   [origin](../../src/client/file.blood) fails with `FILE_REFERENCE_EXPIRED`.
 - **The file is on the CDN.** These servers [are not trusted](../decisions/DEC-20261231-5f2a90-cdn-is-not-trusted.md).
   Bytes that do not match the hashes from the original data centre are thrown away
-  with `Unverified`.
+  with `Unverified`, and so is a copy that ends before the original does.
+
+After an error `Download.next` can be called again and goes on with the same block.
+`Download.stop` and `Upload.stop` give up without waiting for what is on its way.
 
 ## Sources
 
