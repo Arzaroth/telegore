@@ -1,10 +1,14 @@
 namespace telegore
 
-fn said(id: i32, text: str, peer: telegore.api.Peer) -> telegore.api.Message { .Message { id, peer_id: peer.clone(), date: 1000 + id, message: text.clone() } }
-
 fn told(updates: Vec<telegore.api.Update>) -> telegore.api.Updates { .Updates { updates: updates.clone(), users: [anna()], chats: [club()], date: 0, seq: 0 } }
 
 fn new_in_club(id: i32, random_id: i64) -> Vec<telegore.api.Update> { [.MessageID { id, random_id }, .NewChannelMessage { message: said(id, "x", .Channel { channel_id: 9 }), pts: 1, pts_count: 1 }] }
+
+priv fn ids_in(all: Vec<Option<telegore.api.Message>>) -> Vec<Option<i32>> {
+    let out: Vec<Option<i32>> = []
+    for m in all { out.push(if m is .Some(message) { .Some(id_of(message)) } else { .None }) }
+    out
+}
 
 priv fn counted(n: i32) -> telegore.api.messages.AffectedMessages { telegore.api.messages.AffectedMessages { pts: 1, pts_count: n } }
 
@@ -12,7 +16,7 @@ test "a short answer becomes the message that was sent" {
     provide { Staged } {
         let sent = telegore.api.messages.SendMessage { no_webpage: true, silent: true, peer: ANNA, reply_to: .Some(.Message { reply_to_msg_id: 3 }), message: "hi", random_id: 2, entities: .Some([.Bold { offset: 0, length: 2 }]), schedule_date: .Some(99) }
         let short = telegore.api.Updates.UpdateShortSentMessage { out: true, id: 41, pts: 1, pts_count: 1, date: 5, entities: .Some([.Bold { offset: 0, length: 2 }]) }
-        let (client, server) = at_home([expect(sent, short), reply(short), several<telegore.api.User>([someone()]), reply(short)], [])?
+        let (client, server) = at_home([expect(sent, short), several<telegore.api.User>([someone()]), reply(short), reply(short)], [])?
         defer { assert done(move client, move server) == 4 }
         let what = Outgoing.markdown("*hi*")?
         what.silent = true
@@ -20,7 +24,7 @@ test "a short answer becomes the message that was sent" {
         what.reply_to = .Some(3)
         what.at = .Some(99)
         let m = client.send(ANNA, what)?
-        assert m is .Message { id, out, peer_id, .. } && id == 41 && out && peer_id == .User { user_id: 7 }
+        assert m is .Message { id, out, peer_id, silent, reply_to: .Some(.MessageReplyHeader { reply_to_msg_id, .. }), .. } && id == 41 && out && silent && reply_to_msg_id == .Some(3) && peer_id == .User { user_id: 7 }
         assert text_of(m) == telegore.format.from_html("<b>hi</b>")?
         assert place_of(client.send(.Me, Outgoing.plain("hi"))?) == .Some(.User { user_id: 7 })
         assert place_of(client.send(.Me, Outgoing.plain("hi"))?) == .Some(.User { user_id: 7 })
@@ -49,18 +53,19 @@ test "photos and documents go alone or as an album" {
         let kept = telegore.api.Document.Document { id: 4, access_hash: 5, file_reference: [6], date: 0, mime_type: "", size: 3, dc_id: 2, attributes: [] }
         let size = telegore.api.PhotoSize.PhotoSize { type: "x", w: 1, h: 1, size: 3 }
         let shot = telegore.api.Photo.Photo { id: 14, access_hash: 15, file_reference: [16], date: 0, sizes: [size], dc_id: 2 }
+        let hidden = telegore.api.InputMedia.UploadedPhoto { spoiler: true, file: file.clone(), ttl_seconds: .Some(9) }
         let alone = telegore.api.messages.SendMedia { peer: CLUB, media: paper.clone(), message: "cap", random_id: 2 }
         let both: Vec<telegore.api.Update> = []
         for u in new_in_club(62, 4) { both.push(u.clone()) }
         for u in new_in_club(61, 3) { both.push(u.clone()) }
         let old = telegore.api.InputMedia.Document { id: .InputDocument { id: 4, access_hash: 5, file_reference: [6] } }
         let album = telegore.api.messages.SendMultiMedia { peer: CLUB, multi_media: [
-            telegore.api.InputSingleMedia { media: .Photo { id: .InputPhoto { id: 14, access_hash: 15, file_reference: [16] } }, random_id: 3, message: "one" }
+            telegore.api.InputSingleMedia { media: .Photo { spoiler: true, ttl_seconds: .Some(9), id: .InputPhoto { id: 14, access_hash: 15, file_reference: [16] } }, random_id: 3, message: "one" }
             telegore.api.InputSingleMedia { media: old.clone(), random_id: 4, message: "" }
         ] }
         let steps = [
             expect(alone, told(new_in_club(60, 2)))
-            expect(telegore.api.messages.UploadMedia { peer: CLUB, media: photo(file) }, telegore.api.MessageMedia.Photo { photo: .Some(shot) })
+            expect(telegore.api.messages.UploadMedia { peer: CLUB, media: hidden.clone() }, telegore.api.MessageMedia.Photo { photo: .Some(shot) })
             expect(album, told(both))
             expect(telegore.api.messages.UploadMedia { peer: CLUB, media: paper.clone() }, telegore.api.MessageMedia.Document { document: .Some(kept) })
             reply(told([]))
@@ -69,9 +74,9 @@ test "photos and documents go alone or as an album" {
         let (client, server) = at_home(steps.to_vec(), [])?
         defer { assert done(move client, move server) == 6 }
         assert id_of(client.send(CLUB, Outgoing { text: "cap", media: .Some(paper.clone()) })?) == 60
-        let sent = client.send_album(CLUB, [Outgoing { text: "one", media: .Some(photo(file)) }, Outgoing { media: .Some(old.clone()) }])?
-        assert sent.len() == 2 && id_of(sent[0]) == 61 && id_of(sent[1]) == 62
-        assert client.send_album(CLUB, [Outgoing { media: .Some(paper.clone()) }])?.is_empty() && client.send_album(CLUB, [])?.is_empty()
+        let sent = client.send_album(CLUB, [Outgoing { text: "one", media: .Some(hidden) }, Outgoing { media: .Some(old.clone()) }])?
+        assert ids_in(sent) == [.Some(61), .Some(62)]
+        assert client.send_album(CLUB, [Outgoing { media: .Some(paper.clone()) }])? == [.None] && client.send_album(CLUB, [])?.is_empty()
         assert (try client.send_album(CLUB, [Outgoing { media: .Some(paper.clone()) }])).err() is .Some(.Unsupported { .. })
         assert (try client.send_album(CLUB, [Outgoing.plain("x")])).err() is .Some(.Unsupported { .. })
         assert stored_media(RemoteFile { dc: 1, location: .TakeoutFileLocation }).is_none()
@@ -85,7 +90,9 @@ test "messages can be changed, deleted, forwarded, pinned and read" {
             expect(telegore.api.messages.EditMessage { peer: ANNA, id: 8, message: .Some("new") }, told([.EditMessage { message: edited.clone(), pts: 1, pts_count: 1 }]))
             expect(telegore.api.messages.EditMessage { peer: CLUB, id: 8, message: .Some("new") }, told([.EditChannelMessage { message: edited.clone(), pts: 1, pts_count: 1 }]))
             reply(told([]))
-            expect(telegore.api.messages.DeleteMessages { revoke: true, id: [8, 9] }, counted(2))
+            expect(telegore.api.messages.GetMessages { id: [.ID { id: 8 }, .ID { id: 9 }, .ID { id: 10 }] }, letters([said(8, "", .User { user_id: 7 }), said(9, "", .User { user_id: 8 }), .Empty { id: 10 }]))
+            expect(telegore.api.messages.DeleteMessages { revoke: true, id: [8] }, counted(1))
+            expect(telegore.api.messages.GetMessages { id: [.ID { id: 9 }] }, letters([said(9, "", .User { user_id: 8 })]))
             expect(telegore.api.channels.DeleteMessages { channel: .InputChannel { channel_id: 9, access_hash: 90 }, id: [8] }, counted(1))
             expect(telegore.api.messages.ForwardMessages { from_peer: ANNA, id: [8, 9], random_id: [2, 3], to_peer: CLUB }, told(new_in_club(70, 3)))
             expect(telegore.api.messages.UpdatePinnedMessage { silent: true, peer: CLUB, id: 8 }, told([]))
@@ -102,9 +109,11 @@ test "messages can be changed, deleted, forwarded, pinned and read" {
         defer { assert done(move client, move server) == steps.len() }
         assert client.edit(ANNA, 8, Outgoing.plain("new"))? == edited && client.edit(CLUB, 8, Outgoing.plain("new"))? == edited
         assert (try client.edit(CLUB, 8, Outgoing.plain("new"))).err() is .Some(.Unsupported { .. })
-        assert client.delete(ANNA, [8, 9], true)? == 2 && client.delete(CLUB, [8], false)? == 1
+        client.delete(ANNA, [8, 9, 10], true)?
+        client.delete(ANNA, [9], true)?
+        client.delete(CLUB, [8], false)?
         let forwarded = client.forward(ANNA, [8, 9], CLUB)?
-        assert forwarded.len() == 1 && id_of(forwarded[0]) == 70
+        assert ids_in(forwarded) == [.None, .Some(70)]
         client.pin(CLUB, 8, true)?
         client.unpin(CLUB, 8)?
         client.unpin_all(CLUB)?
@@ -114,6 +123,23 @@ test "messages can be changed, deleted, forwarded, pinned and read" {
         client.react(ANNA, 8, .None)?
         client.show_typing(ANNA)?
     }
+}
+
+test "a message for another chat under the same number is not the one that was sent" {
+    provide { Staged } {
+        let mixed = new_in_club(80, 2)
+        mixed.push(.NewMessage { message: said(80, "other", .User { user_id: 7 }), pts: 1, pts_count: 1 })
+        let (client, server) = at_home([reply(told(mixed))], [])?
+        defer { assert done(move client, move server) == 1 }
+        assert text_of(client.send(CLUB, Outgoing.plain("x"))?).text == "x"
+    }
+}
+
+test "many messages are asked for a hundred at a time" {
+    let ids: Vec<i32> = []
+    for i in 0..201 { ids.push(i.to_i32()) }
+    let pages = in_pages(ids)
+    assert pages.len() == 3 && pages[0].len() == 100 && pages[2] == [200] && in_pages([]).is_empty()
 }
 
 test "scheduled messages and answers in other shapes are understood" {
@@ -138,7 +164,7 @@ test "scheduled messages and answers in other shapes are understood" {
 test "a short answer names the chat it was sent to" {
     provide { Staged } {
         let short = telegore.api.Updates.UpdateShortSentMessage { out: true, id: 41, pts: 1, pts_count: 1, date: 5 }
-        let (client, server) = at_home([reply(short), reply(short), reply(short), several<telegore.api.User>([.Empty { id: 3 }])], [])?
+        let (client, server) = at_home([reply(short), reply(short), several<telegore.api.User>([.Empty { id: 3 }]), reply(short)], [])?
         defer { assert done(move client, move server) == 4 }
         assert place_of(client.send(GROUP, Outgoing.plain("a"))?) == .Some(.Chat { chat_id: 5 }) && place_of(client.send(CLUB, Outgoing.plain("a"))?) == .Some(.Channel { channel_id: 9 })
         assert place_of(client.send(.Me, Outgoing.plain("a"))?) == .Some(.User { user_id: 3 })

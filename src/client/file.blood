@@ -66,7 +66,7 @@ pub fn RemoteFile.of_message(message: telegore.api.Message, chat: telegore.api.I
 /// knows where it came from.
 pub fn Client.renew(mut c: Client, file: RemoteFile) -> Option<RemoteFile> needs { Network } fails { Error } {
     let .Message { chat, id } = file.origin else { return .None }
-    for message in c.messages(chat, [id])? {
+    for message in c.fetched(chat, [id])? {
         if RemoteFile.of_message(message, chat) is .Some(fresh) && file.is_same(fresh) { return .Some(fresh) }
     }
     .None

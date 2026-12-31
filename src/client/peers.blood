@@ -13,20 +13,19 @@ struct AddressBook {
 
 fn AddressBook.new() -> AddressBook { AddressBook { users: std.BTreeMap.new(), channels: std.BTreeMap.new() } }
 
-/// Remembers how to address people and chats. The functions of this library do it by themselves:
+/// Remembers how to address people and chats. Shortened mentions are skipped, since Telegram does
+/// not take their numbers in requests. The functions of this library do it by themselves:
 /// call this with what a method called by hand returned.
 pub fn Client.remember(mut c: Client, users: Vec<telegore.api.User>, chats: Vec<telegore.api.Chat>) {
     for u in users {
-        let .User { id, access_hash: .Some(hash), min, .. } = u else { continue }
-        if !min || !c.book.users.contains(id) { c.book.users.insert(id, hash) }
+        if u is .User { id, access_hash: .Some(hash), min, .. } && !min { c.book.users.insert(id, hash) }
     }
     for chat in chats {
-        let (id, hash, min) = match chat {
-            .Channel { id, access_hash: .Some(hash), min, .. } => (id, hash, min)
-            .ChannelForbidden { id, access_hash, .. } => (id, access_hash, false)
-            _ => continue
+        match chat {
+            .Channel { id, access_hash: .Some(hash), min, .. } if !min => c.book.channels.insert(id, hash)
+            .ChannelForbidden { id, access_hash, .. } => c.book.channels.insert(id, access_hash)
+            _ => {}
         }
-        if !min || !c.book.channels.contains(id) { c.book.channels.insert(id, hash) }
     }
 }
 
@@ -36,6 +35,25 @@ pub fn Client.address(c: Client, peer: telegore.api.Peer) -> Option<telegore.api
         .User { user_id } => if c.book.users.get_cloned(user_id) is .Some(access_hash) { .Some(.User { user_id, access_hash }) } else { .None }
         .Chat { chat_id } => .Some(.Chat { chat_id })
         .Channel { channel_id } => if c.book.channels.get_cloned(channel_id) is .Some(access_hash) { .Some(.Channel { channel_id, access_hash }) } else { .None }
+    }
+}
+
+/// How to address whoever wrote a message, even someone Telegram only hinted at. Nothing if the chat
+/// is unknown too.
+pub fn Client.writer_of(c: Client, message: telegore.api.Message) -> Option<telegore.api.InputPeer> {
+    let (out, msg_id, from_id, place) = match message {
+        .Message { out, id, from_id, peer_id, .. } => (out, id, from_id.clone(), peer_id.clone())
+        .Service { out, id, from_id, peer_id, .. } => (out, id, from_id.clone(), peer_id.clone())
+        .Empty { .. } => return .None
+    }
+    if from_id.is_none() && out && place is .User { .. } { return .Some(.Me) }
+    let writer = from_id ?? place.clone()
+    if c.address(writer) is .Some(known) { return .Some(known) }
+    let .Some(chat) = c.address(place) else { return .None }
+    match writer {
+        .User { user_id } => .Some(.UserFromMessage { peer: std.Box.new(chat), msg_id, user_id })
+        .Channel { channel_id } => .Some(.ChannelFromMessage { peer: std.Box.new(chat), msg_id, channel_id })
+        .Chat { .. } => .None
     }
 }
 

@@ -109,11 +109,14 @@ test "what the library cannot do is said" {
 
 test "a bot signs in, knows itself and signs out" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
-        let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), several<telegore.api.User>([someone()]), reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
-        defer { assert done(move client, move server) == 6 }
+        let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), several<telegore.api.User>([someone()]), several<telegore.api.User>([someone()]), reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
+        defer { assert done(move client, move server) == 7 }
         assert client.sign_in_bot("1:a")? == someone() && client.identity().dc == 3
         assert client.me()? == .Some(someone())
+        client.remember([.User { id: 9, access_hash: .Some(1) }], [])
+        assert client.own_id()? == 7 && client.address(.User { user_id: 9 }).is_some()
         client.sign_out()?
+        assert client.own.is_none() && client.address(.User { user_id: 9 }).is_none()
         assert client.me()?.is_none()
         assert (try client.me()).err() is .Some(.Refused { code, .. }) && code == 500
     }

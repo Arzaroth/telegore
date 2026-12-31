@@ -30,13 +30,16 @@ test "a history is read page by page until there is nothing older" {
         let steps = [
             expect(ask_history(0, 0), page([9, 8])), expect(ask_history(8, 0), page([7])), expect(ask_history(7, 0), page([]))
             expect(ask_history(5, 99), page([4])), expect(ask_history(4, 0), page([4]))
+            expect(ask_history(0, 0), page([9, 8])), expect(ask_history(5, 0), page([4])), expect(ask_history(4, 0), page([]))
             expect(ask_history(0, 0), letters([said(3, "m", .User { user_id: 7 })])), expect(ask_history(0, 0), telegore.api.messages.Messages.NotModified { count: 0 })
         ]
         let (client, server) = at_home(steps.to_vec(), [])?
-        defer { assert done(move client, move server) == 7 }
+        defer { assert done(move client, move server) == 10 }
         assert ids_of(History.new(CLUB), mut client)? == [9, 8, 7]
         assert client.address(.User { user_id: 7 }) == .Some(ANNA)
-        assert ids_of(History.new(CLUB).before(5).before_date(99), mut client)? == [4, 4]
+        assert ids_of(History.new(CLUB).before(5).before_date(99), mut client)? == [4]
+        let again = History.new(CLUB)
+        assert again.next(mut client)? is .Some(m) && id_of(m) == 9 && ids_of(again.before(5), mut client)? == [4]
         assert ids_of(History.new(CLUB), mut client)? == [3] && ids_of(History.new(CLUB), mut client)?.is_empty()
     }
 }
@@ -45,11 +48,12 @@ test "a search goes through one chat or through all" {
     provide { Staged } {
         let anywhere = telegore.api.messages.SearchGlobal { q: "blood", filter: .Empty, min_date: 0, max_date: 0, offset_rate: 0, offset_peer: .Empty, offset_id: 0, limit: PAGE }
         let later = telegore.api.messages.SearchGlobal { q: "blood", filter: .Empty, min_date: 0, max_date: 0, offset_rate: 77, offset_peer: CLUB, offset_id: 4, limit: PAGE }
-        let steps = [expect(ask_search(0), slice([6, 5], .None)), expect(ask_search(5), slice([], .None)), expect(anywhere, slice([8, 4], .Some(77))), expect(later, slice([2], .None))]
+        let last = telegore.api.messages.SearchGlobal { q: "blood", filter: .Empty, min_date: 0, max_date: 0, offset_rate: 1002, offset_peer: CLUB, offset_id: 2, limit: PAGE }
+        let steps = [expect(ask_search(0), slice([6, 5], .None)), expect(ask_search(5), slice([], .None)), expect(anywhere, slice([8, 4], .Some(77))), expect(later, slice([2], .None)), expect(last, slice([2], .None)), reply(letters([said(1, "", .User { user_id: 1 })]))]
         let (client, server) = at_home(steps.to_vec(), [])?
-        defer { assert done(move client, move server) == 4 }
+        defer { assert done(move client, move server) == 6 }
         assert ids_of(History.search(ANNA, "blood", .Photos), mut client)? == [6, 5]
-        assert ids_of(History.everywhere("blood"), mut client)? == [8, 4, 2]
+        assert ids_of(History.everywhere("blood"), mut client)? == [8, 4, 2] && ids_of(History.everywhere("x"), mut client)? == [1]
     }
 }
 
@@ -60,7 +64,7 @@ priv fn talk(peer: telegore.api.Peer, top_message: i32, unread_count: i32) -> te
 test "the list of chats has a title, the last message and what is unread" {
     provide { Staged } {
         let first = telegore.api.messages.GetDialogs { offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: PAGE, hash: 0 }
-        let second = telegore.api.messages.GetDialogs { exclude_pinned: true, offset_date: 1009, offset_id: 9, offset_peer: CLUB, limit: PAGE, hash: 0 }
+        let second = telegore.api.messages.GetDialogs { exclude_pinned: true, offset_date: 0, offset_id: 0, offset_peer: .Empty, limit: PAGE, hash: 0 }
         let one = telegore.api.messages.Dialogs.Slice { count: 2, dialogs: [talk(.Channel { channel_id: 9 }, 9, 3), talk(.User { user_id: 999 }, 1, 0)], messages: in_club([9]), chats: [club()], users: [] }
         let two = telegore.api.messages.Dialogs.Dialogs { dialogs: [talk(.User { user_id: 7 }, 4, 0), talk(.Chat { chat_id: 5 }, 2, 0)], messages: [], chats: [.Forbidden { id: 5, title: "Old" }], users: [anna()] }
         let (client, server) = at_home([expect(first, one), expect(second, two), reply(telegore.api.messages.Dialogs.NotModified { count: 0 })], [])?
@@ -113,4 +117,15 @@ test "names are written the way people read them" {
     assert place_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == .Some(.Chat { chat_id: 5 }) && id_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == 1
     assert date_of(.Service { id: 1, peer_id: .Chat { chat_id: 5 }, date: 3, action: .Empty }) == .Some(3) && date_of(.Empty { id: 1 }).is_none()
     assert place_of(.Empty { id: 1 }).is_none() && text_of(.Empty { id: 1 }) == telegore.format.plain("")
+}
+
+test "a list of chats that does not go on is over" {
+    provide { Staged } {
+        let same = telegore.api.messages.Dialogs.Slice { count: 9, dialogs: [talk(.Channel { channel_id: 9 }, 8, 0)], messages: in_club([8]), chats: [club()], users: [] }
+        let next = telegore.api.messages.GetDialogs { exclude_pinned: true, offset_date: 1008, offset_id: 8, offset_peer: CLUB, limit: PAGE, hash: 0 }
+        let (client, server) = at_home([reply(same), expect(next, same)], [])?
+        defer { assert done(move client, move server) == 2 }
+        let list = Conversations.new()
+        assert list.next(mut client)?.is_some() && list.next(mut client)?.is_some() && list.next(mut client)?.is_none()
+    }
 }

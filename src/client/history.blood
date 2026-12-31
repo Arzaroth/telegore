@@ -6,8 +6,10 @@ const PAGE: i32 = 100
 pub struct History {
     priv place: Place
     priv page: std.VecDeque<telegore.api.Message>
-    priv offset_id: i32 = 0
-    priv offset_date: i32 = 0
+    priv id_bound: i32
+    priv date_bound: i32
+    priv offset_id: i32
+    priv offset_date: i32
     priv offset_rate: i32 = 0
     priv offset_peer: telegore.api.InputPeer
     priv over: bool = false
@@ -30,20 +32,20 @@ pub fn History.search(chat: telegore.api.InputPeer, words: str, filter: telegore
 /// Messages with these words in any chat.
 pub fn History.everywhere(words: str) -> History { History.from(.Everywhere { words: words.clone() }) }
 
-priv fn History.from(place: Place) -> History { History { place: place.clone(), page: std.VecDeque.new(), offset_peer: .Empty } }
+priv fn History.from(place: Place) -> History { History.within(place, 0, 0) }
 
-/// Only messages before this one.
-pub fn History.before(h: History, id: i32) -> History {
-    let out = h.clone()
-    out.offset_id = id
-    out
+priv fn History.within(place: Place, id_bound: i32, date_bound: i32) -> History {
+    History { place: place.clone(), page: std.VecDeque.new(), id_bound, date_bound, offset_id: id_bound, offset_date: date_bound, offset_peer: .Empty }
 }
 
-/// Only messages from before this moment, in seconds since 1970.
+/// The same from the start, with only messages before this one.
+pub fn History.before(h: History, id: i32) -> History {
+    History.within(h.place, id, h.date_bound)
+}
+
+/// The same from the start, with only messages from before this moment, in seconds since 1970.
 pub fn History.before_date(h: History, date: i32) -> History {
-    let out = h.clone()
-    out.offset_date = date
-    out
+    History.within(h.place, h.id_bound, date)
 }
 
 /// The next older message, or nothing at the beginning of the chat.
@@ -58,21 +60,27 @@ priv fn History.turn(mut h: History, mut c: Client) needs { Network } fails { Er
         .Search { chat, words, filter } => c.call(telegore.api.messages.Search { peer: chat.clone(), q: words.clone(), filter: filter.clone(), min_date: 0, max_date: h.offset_date, offset_id: h.offset_id, add_offset: 0, limit: PAGE, max_id: 0, min_id: 0, hash: 0 })?
         .Everywhere { words } => c.call(telegore.api.messages.SearchGlobal { q: words.clone(), filter: .Empty, min_date: 0, max_date: h.offset_date, offset_rate: h.offset_rate, offset_peer: h.offset_peer.clone(), offset_id: h.offset_id, limit: PAGE })?
     }
-    let rate: Option<i32> = match reply {
-        .Slice { next_rate, .. } => .Some(next_rate ?? 0)
-        .ChannelMessages { .. } => .Some(0)
-        _ => .None
+    let (more, rate): (bool, Option<i32>) = match reply {
+        .Slice { next_rate, .. } => (true, next_rate)
+        .ChannelMessages { .. } => (true, .None)
+        _ => (false, .None)
     }
     let all = c.opened(reply)
-    if all.is_empty() || rate.is_none() { h.over = true }
-    if h.place is .Everywhere { .. } && rate == .Some(0) { h.over = true }
+    h.over = !more || all.is_empty()
     if all.is_empty() { return }
     let last = all[all.len() - 1].clone()
     if h.place is .Everywhere { .. } {
-        h.offset_rate = rate ?? 0
-        h.offset_peer = if place_of(last) is .Some(peer) { c.address(peer) ?? .Empty } else { .Empty }
+        let chat: telegore.api.InputPeer = if place_of(last) is .Some(peer) { c.address(peer) ?? .Empty } else { .Empty }
+        let next = (rate ?? date_of(last) ?? 0, id_of(last), chat)
+        h.over = !more || next == (h.offset_rate, h.offset_id, h.offset_peer.clone())
+        if more && h.over { return }
+        h.offset_rate = next.0
+        h.offset_peer = next.2
     } else {
-        if h.offset_id != 0 && id_of(last) >= h.offset_id { h.over = true }
+        if h.offset_id != 0 && id_of(last) >= h.offset_id {
+            h.over = true
+            return
+        }
         h.offset_date = 0
     }
     h.offset_id = id_of(last)
@@ -104,6 +112,8 @@ pub struct Conversations {
     priv offset_date: i32 = 0
     priv offset_id: i32 = 0
     priv offset_peer: telegore.api.InputPeer
+    /// The first page has the pinned chats, in an order of their own.
+    priv started: bool = false
     priv over: bool = false
 }
 
@@ -115,8 +125,7 @@ pub fn Conversations.next(mut l: Conversations, mut c: Client) -> Option<Convers
 }
 
 priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network } fails { Error } {
-    let first = l.offset_id == 0
-    let reply = c.call(telegore.api.messages.GetDialogs { exclude_pinned: !first, offset_date: l.offset_date, offset_id: l.offset_id, offset_peer: l.offset_peer.clone(), limit: PAGE, hash: 0 })?
+    let reply = c.call(telegore.api.messages.GetDialogs { exclude_pinned: l.started, offset_date: l.offset_date, offset_id: l.offset_id, offset_peer: l.offset_peer.clone(), limit: PAGE, hash: 0 })?
     let (dialogs, messages, users, chats, more) = match reply {
         .Dialogs { dialogs, messages, users, chats, .. } => (dialogs.clone(), messages.clone(), users.clone(), chats.clone(), false)
         .Slice { dialogs, messages, users, chats, .. } => (dialogs.clone(), messages.clone(), users.clone(), chats.clone(), true)
@@ -126,7 +135,7 @@ priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network 
         }
     }
     c.remember(users, chats)
-    let moved = false
+    let before = (l.offset_date, l.offset_id, l.offset_peer.clone())
     for d in dialogs {
         let .Dialog { peer, top_message, unread_count, pinned, .. } = d else { continue }
         let .Some(chat) = c.address(peer) else { continue }
@@ -134,15 +143,15 @@ priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network 
         for m in messages {
             if id_of(m) == top_message && place_of(m) == .Some(peer.clone()) { last = .Some(m.clone()) }
         }
-        if last is .Some(m) && date_of(m) is .Some(date) {
+        if !pinned && last is .Some(m) && date_of(m) is .Some(date) {
             l.offset_date = date
             l.offset_id = top_message
             l.offset_peer = chat.clone()
-            moved = true
         }
         l.page.push_back(Conversation { chat, title: title_of(peer, users, chats), unread: unread_count, pinned, last })
     }
-    if !more || !moved { l.over = true }
+    if !more || (l.started && before == (l.offset_date, l.offset_id, l.offset_peer.clone())) { l.over = true }
+    l.started = true
 }
 
 fn date_of(message: telegore.api.Message) -> Option<i32> {
@@ -212,8 +221,8 @@ pub fn Members.next(mut m: Members, mut c: Client) -> Option<telegore.api.User> 
 
 priv fn Members.turn(mut m: Members, mut c: Client) needs { Network } fails { Error } {
     if m.chat is .Chat { chat_id } {
-        m.over = true
         let full = c.call(telegore.api.messages.GetFullChat { chat_id })?
+        m.over = true
         c.remember(full.users, full.chats)
         let .ChatFull { participants: .ChatParticipants { participants, .. }, .. } = full.full_chat else { return }
         for p in participants {

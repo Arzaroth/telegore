@@ -9,7 +9,7 @@ test "a bot answers buttons and inline queries, and says what it can do" {
         let steps = [
             expect(telegore.api.messages.SendMessage { peer: ANNA, message: "?", random_id: 2, reply_markup: .Some(rows) }, told([.MessageID { id: 1, random_id: 2 }, .NewMessage { message: said(1, "?", .User { user_id: 7 }), pts: 1, pts_count: 1 }]))
             expect(telegore.api.messages.SetBotCallbackAnswer { alert: true, query_id: 5, message: .Some("ok"), cache_time: 0 }, true)
-            expect(telegore.api.messages.SetInlineBotResults { query_id: 6, results: [result], cache_time: 60, next_offset: .Some("20") }, true)
+            expect(telegore.api.messages.SetInlineBotResults { private: true, query_id: 6, results: [result], cache_time: 60, next_offset: .Some("20") }, true)
             expect(telegore.api.messages.EditInlineBotMessage { id: near.clone(), message: .Some("new") }, true)
             expect(telegore.api.messages.EditInlineBotMessage { id: far.clone(), message: .Some("newer") }, true)
             expect(telegore.api.bots.SetBotCommands { scope: .Default, lang_code: "", commands: [telegore.api.BotCommand { command: "start", description: "Begin" }] }, true)
@@ -19,7 +19,7 @@ test "a bot answers buttons and inline queries, and says what it can do" {
         assert id_of(client.send(ANNA, Outgoing { text: "?", buttons: .Some(inline_buttons([[button("Go", b"go"), link_button("Site", "http://x")]])) })?) == 1
         client.answer_button(5, .Some("ok"), true)?
         let hi = client.article("1", "Title", "about", Outgoing { text: "hi", buttons: .Some(inline_buttons([[button("Go", b"go"), link_button("Site", "http://x")]])) })
-        client.answer_inline(6, [hi], 60, .Some("20"))?
+        client.answer_inline(6, [hi], 60, false, .Some("20"))?
         client.edit_inline(near, Outgoing.plain("new"))?
         client.edit_inline(far, Outgoing.plain("newer"))?
         client.set_commands([("start", "Begin")])?

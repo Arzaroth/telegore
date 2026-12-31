@@ -57,10 +57,11 @@ priv fn Client.inline_text(c: Client, what: Outgoing) -> telegore.api.InputBotIn
     .Text { no_webpage: what.no_preview, message: what.text.clone(), entities, reply_markup: what.buttons.clone() }
 }
 
-/// Shows results to whoever typed the bot's name. With `next`, Telegram asks again with it as the
+/// Shows results to whoever typed the bot's name. Telegram keeps them for `keep_seconds`, for others
+/// who ask the same only when they are `for_everyone`. With `next`, Telegram asks again with it as the
 /// offset when they scroll to the end.
-pub fn Client.answer_inline(mut c: Client, query_id: i64, results: Vec<telegore.api.InputBotInlineResult>, keep_seconds: i32, next: Option<str>) needs { Network } fails { Error } {
-    let _ = c.call(telegore.api.messages.SetInlineBotResults { query_id, results: results.clone(), cache_time: keep_seconds, next_offset: next.clone() })?
+pub fn Client.answer_inline(mut c: Client, query_id: i64, results: Vec<telegore.api.InputBotInlineResult>, keep_seconds: i32, for_everyone: bool, next: Option<str>) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.SetInlineBotResults { private: !for_everyone, query_id, results: results.clone(), cache_time: keep_seconds, next_offset: next.clone() })?
 }
 
 /// Asks a bot for results, as a user who types its name in `chat`.
@@ -73,11 +74,10 @@ pub fn Client.ask_inline(mut c: Client, bot: telegore.api.InputPeer, chat: teleg
 
 /// Sends one of the results of [[telegore.Client.ask_inline]].
 pub fn Client.send_inline(mut c: Client, chat: telegore.api.InputPeer, query_id: i64, id: str) -> telegore.api.Message needs { Network } fails { Error } {
+    let peer_id = c.peer_of(chat)?
     let random_id = random_number()?
     let updates = c.call(telegore.api.messages.SendInlineBotResult { peer: chat.clone(), random_id, query_id, id: id.clone() })?
-    let sent = c.sent(updates, [random_id])
-    if sent.is_empty() { fail .Unsupported { what: "an answer without the message" } }
-    sent[0].clone()
+    c.sent(updates, peer_id, [random_id])[0].clone() ?? { fail .Unsupported { what: "an answer without the message" } }
 }
 
 /// Changes a message that was sent through an inline query. It lives in a data centre of its own.

@@ -18,6 +18,8 @@ const GROUP: telegore.api.InputPeer = .Chat { chat_id: 5 }
 
 fn anna() -> telegore.api.User { .User { id: 7, access_hash: .Some(70), first_name: .Some("Anna"), last_name: .Some("B") } }
 
+fn said(id: i32, text: str, peer: telegore.api.Peer) -> telegore.api.Message { .Message { id, peer_id: peer.clone(), date: 1000 + id, message: text.clone() } }
+
 fn club() -> telegore.api.Chat { .Channel { id: 9, access_hash: .Some(90), title: "Club", photo: .Empty, date: 0 } }
 
 test "someone is found by name, link or number" {
@@ -41,6 +43,8 @@ test "what is known about someone survives as bytes, and is not spoiled by a hin
         let (client, server) = at_home([.Ignore], [])?
         defer { assert done(move client, move server) == 0 }
         client.remember([anna(), .Empty { id: 1 }], [club(), .ChannelForbidden { id: 10, access_hash: 100, title: "" }, .Forbidden { id: 3, title: "" }])
+        client.remember([.User { min: true, id: 8, access_hash: .Some(1) }], [.Channel { min: true, id: 11, access_hash: .Some(1), title: "", photo: .Empty, date: 0 }])
+        assert client.address(.User { user_id: 8 }).is_none() && client.address(.Channel { channel_id: 11 }).is_none()
         client.remember([.User { min: true, id: 7, access_hash: .Some(1) }], [.Channel { min: true, id: 9, access_hash: .Some(1), title: "", photo: .Empty, date: 0 }])
         let kept = client.addresses()
         client.book = AddressBook.new()
@@ -56,4 +60,19 @@ test "people and channels are told apart" {
     assert user_of(ANNA) == .Some(.InputUser { user_id: 7, access_hash: 70 }) && user_of(.Me) == .Some(.Me) && user_of(CLUB).is_none()
     assert user_of(.UserFromMessage { peer: from.clone(), msg_id: 1, user_id: 2 }) == .Some(.FromMessage { peer: .Me, msg_id: 1, user_id: 2 })
     assert channel_of(ANNA).is_none() && channel_of(.ChannelFromMessage { peer: from, msg_id: 1, channel_id: 2 }) == .Some(.FromMessage { peer: .Me, msg_id: 1, channel_id: 2 })
+}
+
+test "whoever wrote a message can be answered, even when only hinted at" {
+    provide { Staged } {
+        let (client, server) = at_home([.Ignore], [])?
+        defer { assert done(move client, move server) == 0 }
+        client.remember([anna()], [club()])
+        let club_box = std.Box.new<telegore.api.InputPeer>(CLUB.clone())
+        let in_club = telegore.api.Peer.Channel { channel_id: 9 }
+        assert client.writer_of(said(3, "", .User { user_id: 7 })) == .Some(ANNA) && client.writer_of(said(3, "", in_club)) == .Some(CLUB)
+        assert client.writer_of(.Message { out: true, id: 3, peer_id: .User { user_id: 7 }, date: 0, message: "" }) == .Some(.Me)
+        assert client.writer_of(.Message { id: 3, from_id: .Some(.User { user_id: 8 }), peer_id: in_club.clone(), date: 0, message: "" }) == .Some(.UserFromMessage { peer: club_box.clone(), msg_id: 3, user_id: 8 })
+        assert client.writer_of(.Service { id: 3, from_id: .Some(.Channel { channel_id: 8 }), peer_id: in_club, date: 0, action: .Empty }) == .Some(.ChannelFromMessage { peer: club_box, msg_id: 3, channel_id: 8 })
+        assert client.writer_of(said(3, "", .User { user_id: 8 })).is_none() && client.writer_of(.Empty { id: 1 }).is_none()
+    }
 }

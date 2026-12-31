@@ -16,7 +16,9 @@ test "a chat is joined by address or invitation, and left" {
             refused(400, "USER_ALREADY_PARTICIPANT")
             expect(telegore.api.messages.CheckChatInvite { hash: "In" }, telegore.api.ChatInvite.Already { chat: .Forbidden { id: 5, title: "Old" } })
             refused(400, "INVITE_HASH_EXPIRED")
-            reply(come_in(.TooLong))
+            reply(come_in(.TooLong)), reply(telegore.api.ChatInvite.Peek { chat: club(), expires: 1 })
+            reply(come_in(.Updates { updates: [], users: [], chats: [club(), .Forbidden { id: 5, title: "Old" }], date: 0, seq: 0 }))
+            expect(telegore.api.messages.CheckChatInvite { hash: "Two" }, telegore.api.ChatInvite.Already { chat: .Forbidden { id: 5, title: "Old" } })
             reply(telegore.api.messages.ChatInviteJoinResult.WebView { bot_id: 1, query_id: 2, users: [] })
             expect(telegore.api.channels.LeaveChannel { channel: CLUB_CHANNEL }, told([]))
             expect(telegore.api.messages.DeleteChatUser { chat_id: 5, user_id: .Me }, told([]))
@@ -28,7 +30,7 @@ test "a chat is joined by address or invitation, and left" {
         assert client.join_by_link("https://t.me/joinchat/Wait")?.is_none()
         assert client.join_by_link("tg://join?invite=In&x=1")? == .Some(GROUP)
         assert (try client.join_by_link("t.me/+Old")).err() is .Some(.Refused { .. })
-        assert client.join_by_link("t.me/+Quiet")?.is_none()
+        assert client.join_by_link("t.me/+Quiet")?.is_none() && client.join_by_link("t.me/+Two")? == .Some(GROUP)
         assert (try client.join_by_link("t.me/+Page")).err() is .Some(.Unsupported { .. })
         assert (try client.join_by_link("t.me/telegram")).err() is .Some(.Unsupported { .. })
         assert (try client.join(GROUP)).err() is .Some(.Unsupported { .. }) && (try client.leave(ANNA)).err() is .Some(.Unsupported { .. })
@@ -52,8 +54,8 @@ test "members are added, removed, held back and put in charge" {
             expect(telegore.api.channels.EditBanned { channel: CLUB_CHANNEL, participant: ANNA, banned_rights: quiet.clone() }, told([]))
             expect(telegore.api.channels.EditAdmin { channel: CLUB_CHANNEL, user_id: ANNA_USER, admin_rights: boss.clone(), rank: .Some("Boss") }, told([]))
             expect(telegore.api.channels.DeleteHistory { for_everyone: true, channel: CLUB_CHANNEL, max_id: 0 }, told([]))
-            expect(telegore.api.messages.DeleteHistory { peer: ANNA, max_id: 0 }, telegore.api.messages.AffectedHistory { pts: 1, pts_count: 1, offset: 1 })
-            expect(telegore.api.messages.DeleteHistory { peer: ANNA, max_id: 0 }, telegore.api.messages.AffectedHistory { pts: 1, pts_count: 1, offset: 0 })
+            expect(telegore.api.messages.DeleteHistory { just_clear: true, peer: ANNA, max_id: 0 }, telegore.api.messages.AffectedHistory { pts: 1, pts_count: 1, offset: 1 })
+            expect(telegore.api.messages.DeleteHistory { just_clear: true, peer: ANNA, max_id: 0 }, telegore.api.messages.AffectedHistory { pts: 1, pts_count: 1, offset: 0 })
         ]
         let (client, server) = at_home(steps.to_vec(), [])?
         defer { assert done(move client, move server) == steps.len() }
@@ -70,5 +72,5 @@ test "members are added, removed, held back and put in charge" {
 
 test "an invitation is recognised in every way it is written" {
     assert invitation_of("https://t.me/+a_B-9?x=1") == .Some("a_B-9") && invitation_of("telegram.me/joinchat/abc/") == .Some("abc") && invitation_of("tg://join?invite=abc#x") == .Some("abc")
-    assert invitation_of("t.me/+").is_none() && invitation_of("t.me/telegram").is_none()
+    assert invitation_of("t.me/+").is_none() && invitation_of("t.me/telegram").is_none() && invitation_of("https://not.me/+a").is_none() && invitation_of("https://x.org/?to=t.me/+a").is_none()
 }

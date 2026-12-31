@@ -10,13 +10,12 @@ pub fn Client.join(mut c: Client, chat: telegore.api.InputPeer) needs { Network 
 pub fn Client.join_by_link(mut c: Client, link: str) -> Option<telegore.api.InputPeer> needs { Network } fails { Error } {
     let .Some(hash) = invitation_of(link) else { fail .Unsupported { what: "a link that is not an invitation" } }
     match try c.call(telegore.api.messages.ImportChatInvite { hash: hash.clone() }) {
-        .Ok(result) => c.joined(result)?
-        .Err(.Refused { reason, .. }) if reason == "INVITE_REQUEST_SENT" => .None
-        .Err(.Refused { reason, .. }) if reason == "USER_ALREADY_PARTICIPANT" => {
-            let .Already { chat } = c.call(telegore.api.messages.CheckChatInvite { hash })? else { return .None }
-            c.remember([], [chat.clone()])
-            c.address(about_chat(chat).0)
+        .Ok(result) => {
+            let chats = c.joined(result)?
+            if chats.len() == 1 { c.address(about_chat(chats[0]).0) } else { c.invited_to(hash)? }
         }
+        .Err(.Refused { reason, .. }) if reason == "INVITE_REQUEST_SENT" => .None
+        .Err(.Refused { reason, .. }) if reason == "USER_ALREADY_PARTICIPANT" => c.invited_to(hash)?
         .Err(e) => fail e.clone()
     }
 }
@@ -69,7 +68,7 @@ pub fn Client.clear(mut c: Client, chat: telegore.api.InputPeer, for_everyone: b
         let _ = c.call(telegore.api.channels.DeleteHistory { for_everyone, channel, max_id: 0 })?
         return
     }
-    while c.call(telegore.api.messages.DeleteHistory { revoke: for_everyone, peer: chat.clone(), max_id: 0 })?.offset > 0 {}
+    while c.call(telegore.api.messages.DeleteHistory { just_clear: true, revoke: for_everyone, peer: chat.clone(), max_id: 0 })?.offset > 0 {}
 }
 
 priv fn Client.take_out(mut c: Client, chat: telegore.api.InputPeer, user_id: telegore.api.InputUser) needs { Network } fails { Error } {
@@ -77,11 +76,19 @@ priv fn Client.take_out(mut c: Client, chat: telegore.api.InputPeer, user_id: te
     let _ = c.call(telegore.api.messages.DeleteChatUser { chat_id, user_id: user_id.clone() })?
 }
 
-priv fn Client.joined(mut c: Client, result: telegore.api.messages.ChatInviteJoinResult) -> Option<telegore.api.InputPeer> fails { Error } {
+/// The chat of an invitation that was accepted.
+priv fn Client.invited_to(mut c: Client, hash: str) -> Option<telegore.api.InputPeer> needs { Network } fails { Error } {
+    let .Already { chat } = c.call(telegore.api.messages.CheckChatInvite { hash: hash.clone() })? else { return .None }
+    c.remember([], [chat.clone()])
+    c.address(about_chat(chat).0)
+}
+
+/// Every chat that is mentioned when joining one.
+priv fn Client.joined(mut c: Client, result: telegore.api.messages.ChatInviteJoinResult) -> Vec<telegore.api.Chat> fails { Error } {
     let .Ok { updates } = result else { fail .Unsupported { what: "a chat that asks to be joined in a web page" } }
     let (_, users, chats) = parts(updates)
     c.remember(users, chats)
-    if chats.is_empty() { .None } else { c.address(about_chat(chats[0]).0) }
+    chats
 }
 
 priv fn person(who: telegore.api.InputPeer) -> telegore.api.InputUser fails { Error } {
@@ -95,12 +102,15 @@ priv fn broad(chat: telegore.api.InputPeer) -> telegore.api.InputChannel fails {
 }
 
 fn invitation_of(link: str) -> Option<str> {
+    let address = without(without(link, "https://"), "http://")
     for start in ["t.me/+", "t.me/joinchat/", "telegram.me/+", "telegram.me/joinchat/", "tg://join?invite="] {
-        let at = link.find(start) catch { NotFound {} => continue }
-        let rest = link[at + start.len()..]
+        if !address.starts_with(start) { continue }
+        let rest = address[start.len()..]
         let end: u64 = 0
         while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '&' && rest.byte(end) != '#' { end += 1 }
         if end > 0 { return .Some(rest[..end].clone()) }
     }
     .None
 }
+
+priv fn without(text: str, start: str) -> str { if text.starts_with(start) { text[start.len()..].clone() } else { text.clone() } }
