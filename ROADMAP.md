@@ -74,9 +74,16 @@ yardstick for complete.
 - [x] Opt into temporary authorization keys for cloud chats.
       _Decided in [Temporary keys](brain/decisions/DEC-20261231-f66475-temporary-keys.md)._
 
+## 7 - Secret chats
+
+- [x] [Explicit key agreement and verification](brain/decisions/DEC-20261231-4e96ca-secret-chats.md).
+- [x] MTProto 2.0 text packets, layer announcements and sequence checks.
+- [ ] Service actions, re-keying and gap recovery.
+- [ ] Save and restore chat state and outstanding messages.
+- [ ] Encrypted attachments.
+
 ## Later
 
-- [ ] Secret chats.
 - [ ] The processor's AES instructions, when Blood offers them.
 
 ## Not planned
