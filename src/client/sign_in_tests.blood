@@ -15,14 +15,14 @@ priv fn connected(steps: Vec<telegore.mtproto.Step>) -> (Client, std.sys.Thread<
     (move client, move server)
 }
 
-priv fn done(move client: Client, move server: std.sys.Thread<Vec<u32>>) -> u64 needs { Stage } {
+fn done(move client: Client, move server: std.sys.Thread<Vec<u32>>) -> u64 needs { Stage } {
     Client.close(move client)
     std.sys.Thread.join(move server).len()
 }
 
-priv fn someone() -> telegore.api.User { .Empty { id: 7 } }
+fn someone() -> telegore.api.User { .Empty { id: 7 } }
 
-priv fn reply<T: telegore.tl.Object>(value: T) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(value) } }
+fn reply<T: telegore.tl.Object>(value: T) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(value) } }
 
 priv fn welcome() -> telegore.mtproto.Step { reply(telegore.api.auth.Authorization.Authorization { user: someone() }) }
 
@@ -30,7 +30,7 @@ priv fn code_sent(hash: str) -> telegore.mtproto.Step {
     reply(telegore.api.auth.SentCode.SentCode { type: .App { length: 5 }, phone_code_hash: hash.clone(), next_type: .Some(.Sms), timeout: .Some(60) })
 }
 
-priv fn refused(code: i32, reason: str) -> telegore.mtproto.Step { .Refuse { code, reason: reason.clone() } }
+fn refused(code: i32, reason: str) -> telegore.mtproto.Step { .Refuse { code, reason: reason.clone() } }
 
 priv fn challenge(id: i64) -> telegore.mtproto.Step {
     let prime = std.enc.hex_decode_vec(telegore.mtproto.PRIME) ?? []

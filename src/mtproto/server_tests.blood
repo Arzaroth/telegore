@@ -45,6 +45,14 @@ pub fn Server.keys() -> Vec<telegore.crypto.RsaKey> {
     keys
 }
 
+/// The server's public key as Telegram writes those of its CDN.
+pub fn Server.pem() -> str {
+    let der = b"\x30\x82\x01\x0a\x02\x82\x01\x01\x00".to_vec()
+    der.append_copy(hex(SERVER_N))
+    der.append_copy(b"\x02\x03\x01\x00\x01")
+    "-----BEGIN RSA PUBLIC KEY-----\n${std.enc.base64_str(der, .Standard)}\n-----END RSA PUBLIC KEY-----"
+}
+
 pub fn Server.answer_pq(mut s: Server, request: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad } {
     let r = telegore.tl.Reader.new(request)
     r.expect(0xbe7e8ef1)?
@@ -224,6 +232,8 @@ priv fn inside(p: Peer, packet: [u8]) -> Vec<(i64, i32, Vec<u8>)> fails { Packet
 /// What the pretend server does with a call.
 pub enum Step {
     Answer { body: Vec<u8> }
+    /// Answer a call that ends with these bytes, and refuse any other.
+    Expect { ending: Vec<u8>, body: Vec<u8> }
     Refuse { code: i32, reason: str }
     /// Refuse, then hang up and expect the client on a new connection.
     Dismiss { code: i32, reason: str }
@@ -329,6 +339,10 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
         h.at += 1
         match step {
             .Answer { body: answer } => put_frame(fd, h.peer.say(result(id, answer)))?
+            .Expect { ending, body: answer } => {
+                let said = if std.bytes.ends_with(body, ending) { result(id, answer) } else { result(id, error_words(400, "UNEXPECTED_CALL")) }
+                put_frame(fd, h.peer.say(said))?
+            }
             .Refuse { code, reason } => put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
             .Dismiss { code, reason } => {
                 put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?

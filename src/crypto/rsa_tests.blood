@@ -1,0 +1,7 @@
+namespace telegore.crypto
+
+test "a PEM file holds a key, and anything else does not" {
+    let pem = telegore.mtproto.Server.pem()
+    assert RsaKey.from_pem(pem) is .Some(key) && key.fingerprint == telegore.mtproto.Server.keys()[1].fingerprint
+    assert RsaKey.from_pem("").is_none() && RsaKey.from_pem("?").is_none() && RsaKey.from_pem(pem.replace("AQAB", "AQAC")).is_none()
+}

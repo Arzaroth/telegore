@@ -27,6 +27,10 @@ pub struct Options {
     pub address: Option<std.sys.SocketAddr> = .None
     /// Public keys to trust besides Telegram's, for a server of your own.
     pub keys: Vec<telegore.crypto.RsaKey> = []
+    /// Addresses that go before `address` and before Telegram's own.
+    pub centres: Vec<Centre> = []
+    /// How many parts of a file may be on their way at once.
+    pub parts_at_once: u64 = 4
 }
 
 pub linear struct Client {
@@ -34,6 +38,7 @@ pub linear struct Client {
     priv link: telegore.net.Link
     priv exchange: telegore.mtproto.Exchange
     priv identity: Identity
+    priv away: Vec<Away>
 }
 
 /// A call on its way. Give it to [[telegore.Client.wait]].
@@ -58,11 +63,13 @@ pub fn Client.connect(options: Options, identity: Option<Identity>) -> Client ne
         link: move link
         exchange: telegore.mtproto.Exchange.new(session, introduction(options), options.patience_seconds)
         identity: Identity { dc, testing, key: agreed.key, salt: agreed.salt }
+        away: Vec.new_linear()
     }
 }
 
 pub fn Client.close(move c: Client) needs { Network } {
-    let Client { link, options: _, exchange: _, identity: _ } = move c
+    let Client { link, away, options: _, exchange: _, identity: _ } = move c
+    Vec.drain_with(move away) { move a => Away.close(move a) }
     telegore.net.Link.close(move link)
 }
 
@@ -108,7 +115,7 @@ pub fn Client.next_update(mut c: Client, seconds: u64) -> Option<telegore.api.Up
     }
 }
 
-priv fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails { Error } {
+fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails { Error } {
     let deadline = std.sys.Clock.now() + c.options.timeout_seconds * NS_PER_SECOND
     loop {
         match c.exchange.outcome(number) {
@@ -190,8 +197,15 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
 }
 
 priv fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
-    let .Some(address) = (if o.address.is_some() { o.address } else { address_of(dc, testing) }) else { fail .NoSuchCentre { dc } }
+    let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
     telegore.net.Link.open(address) catch { cause => fail .Link { cause } }
+}
+
+priv fn Options.find(o: Options, dc: i32, testing: bool) -> Option<std.sys.SocketAddr> {
+    for centre in o.centres {
+        if centre.dc == dc { return .Some(centre.address) }
+    }
+    if o.address.is_some() { o.address } else { address_of(dc, testing) }
 }
 
 priv fn introduction(o: Options) -> Vec<u8> {
