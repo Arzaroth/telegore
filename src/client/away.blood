@@ -1,0 +1,111 @@
+namespace telegore
+
+/// Where to find a data centre, for a server of your own.
+pub struct Centre {
+    pub dc: i32
+    pub address: std.sys.SocketAddr
+}
+
+/// A connection besides the main one, to a data centre that holds files.
+priv linear struct Away {
+    dc: i32
+    /// Not signed in, and never to be asked anything but for its copies of files.
+    cdn: bool
+    client: Client
+}
+
+fn Away.close(move a: Away) needs { Network } {
+    let Away { client, dc: _, cdn: _ } = move a
+    Client.close(move client)
+}
+
+/// Calls a method in another data centre as the same user. The connection is kept for next time.
+pub fn Client.call_in<R, C: telegore.tl.Call<R>>(mut c: Client, dc: i32, method: C) -> R from {} needs { Network } fails { Error } {
+    if dc == c.identity.dc { return c.call(method)? }
+    let at = c.visit(dc)?
+    c.away[at].client.call(method)?
+}
+
+/// Sends a call to a data centre and returns its number there.
+fn Client.start_in<R, C: telegore.tl.Call<R>>(mut c: Client, dc: i32, method: C) -> u64 from {} needs { Network } fails { Error } {
+    if dc == c.identity.dc { return c.start(method)?.number }
+    let at = c.visit(dc)?
+    c.away[at].client.start(method)?.number
+}
+
+fn Client.reply_in(mut c: Client, dc: i32, number: u64) -> Vec<u8> needs { Network } fails { Error } {
+    if dc == c.identity.dc { return c.reply(number)? }
+    let at = c.visit(dc)?
+    c.away[at].client.reply(number)?
+}
+
+fn Client.forget_in(mut c: Client, dc: i32, number: u64) {
+    if dc == c.identity.dc { c.exchange.forget(number) }
+    if c.place_of(dc, false) is .Some(at) { c.away[at].client.exchange.forget(number) }
+}
+
+priv fn Client.place_of(c: Client, dc: i32, cdn: bool) -> Option<u64> {
+    for i in 0..c.away.len_linear() {
+        if c.away[i].dc == dc && c.away[i].cdn == cdn { return .Some(i) }
+    }
+    .None
+}
+
+/// Where in `away` the connection to `dc` is. A new one is signed in with a pass from home.
+priv fn Client.visit(mut c: Client, dc: i32) -> u64 needs { Network } fails { Error } {
+    if c.place_of(dc, false) is .Some(at) { return at }
+    let pass = c.call(telegore.api.auth.ExportAuthorization { dc_id: dc })?
+    let client = Client.connect(c.elsewhere(dc), .None)?
+    errdefer Client.close(move client)
+    let _ = client.call(telegore.api.auth.ImportAuthorization { id: pass.id, bytes: pass.bytes })?
+    c.away.push_linear(Away { dc, cdn: false, client: move client })
+    c.away.len_linear() - 1
+}
+
+/// The same for a data centre of the CDN, which has keys of its own and must not learn who asks.
+priv fn Client.visit_cdn(mut c: Client, dc: i32) -> u64 needs { Network } fails { Error } {
+    if c.place_of(dc, true) is .Some(at) { return at }
+    let config = c.call(telegore.api.help.GetConfig {})?
+    let options = c.elsewhere(dc)
+    let keys: Vec<telegore.crypto.RsaKey> = []
+    options.centres = []
+    options.device = "n/a"
+    options.system = "n/a"
+    for key in c.call(telegore.api.help.GetCdnConfig {})?.public_keys {
+        if key.dc_id != dc { continue }
+        if telegore.crypto.RsaKey.from_pem(key.public_key) is .Some(k) { keys.push(k) }
+    }
+    for o in config.dc_options {
+        if o.cdn && o.id == dc && !o.ipv6 && !o.tcpo_only {
+            let address = std.sys.SocketAddr.parse_ip(o.ip_address, o.port.to_u16()) catch { _ => continue }
+            options.centres.push(Centre { dc, address })
+        }
+    }
+    let client = Client.connect_to(options, dc, options.testing, keys, .None)?
+    c.away.push_linear(Away { dc, cdn: true, client: move client })
+    c.away.len_linear() - 1
+}
+
+/// Calls a method of the CDN. It may forget a key at any time, which takes a new one.
+fn Client.call_cdn<R, C: telegore.tl.Call<R>>(mut c: Client, dc: i32, method: C) -> R from {} needs { Network } fails { Error } {
+    let at = c.visit_cdn(dc)?
+    c.away[at].client.call(method) catch {
+        Error.Link { cause: .Transport { code } } if code == 404 => {
+            c.away[at].client.renew_key()?
+            c.away[at].client.call(method)?
+        }
+        e => fail e
+    }
+}
+
+priv fn Client.renew_key(mut c: Client) needs { Network } fails { Error } {
+    c.exchange.forget_all()
+    c.move_to(c.identity.dc)?
+}
+
+priv fn Client.elsewhere(c: Client, dc: i32) -> Options {
+    let options = c.options.clone()
+    options.dc = dc
+    options.testing = c.identity.testing
+    options
+}

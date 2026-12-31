@@ -3,5 +3,6 @@
   "brain/architecture/trust.md": ["src/crypto/*.blood", "src/mtproto/handshake.blood", "src/mtproto/message.blood", "src/mtproto/session.blood"],
   "brain/features/calls.md": ["src/client/*.blood", "src/mtproto/exchange.blood"],
   "brain/features/sign-in.md": ["src/client/sign_in.blood", "src/client/password.blood", "src/client/identity.blood"],
+  "brain/features/files.md": ["src/client/upload.blood", "src/client/download.blood", "src/client/file.blood", "src/client/away.blood"],
   "brain/features/api.md": ["tools/tlgen/emit.blood", "tools/tlgen/names.blood", "tools/tlgen/samples.blood", "schema/telegram_api.tl"]
 }

@@ -68,6 +68,21 @@ pub fn Exchange.update(mut x: Exchange) -> Option<Vec<u8>> { x.updates.pop_front
 /// How many calls have no outcome yet.
 pub fn Exchange.unanswered(x: Exchange) -> u64 { x.sent.len() + x.postponed.len() }
 
+/// Ignores the outcome of a call, whether or not it is here yet.
+pub fn Exchange.forget(mut x: Exchange, number: u64) {
+    let _ = x.outcomes.remove(number)
+    x.postponed = x.postponed.filter { c => c.number != number }
+    let found: Option<i64> = .None
+    x.sent.for_each() { message, c => if c.number == number { found = .Some(message) } }
+    if found is .Some(message) { let _ = x.sent.remove(message) }
+}
+
+pub fn Exchange.forget_all(mut x: Exchange) {
+    x.outcomes.clear()
+    x.postponed.clear()
+    x.sent.clear()
+}
+
 /// Queues again what was in flight on a connection that broke.
 pub fn Exchange.reconnected(mut x: Exchange) needs { std.sys.Random } fails { std.os.Errno } {
     x.packets.clear()

@@ -1,0 +1,96 @@
+namespace telegore
+
+/// A file that Telegram stores.
+@derive(Eq, Show)
+pub struct RemoteFile {
+    /// The data centre that has it.
+    pub dc: i32
+    pub size: Option<u64> = .None
+    pub location: telegore.api.InputFileLocation
+    /// Where to look for it again once Telegram no longer accepts `location`.
+    pub origin: Origin = .Unknown
+}
+
+@derive(Eq, Show)
+pub enum Origin {
+    /// A download that outlives its location fails with `FILE_REFERENCE_EXPIRED`.
+    Unknown
+    Message { chat: telegore.api.InputPeer, id: i32 }
+}
+
+/// The file of a document, unless the document is an empty one.
+pub fn RemoteFile.of_document(document: telegore.api.Document) -> Option<RemoteFile> {
+    let .Document { id, access_hash, file_reference, size, dc_id, .. } = document else { return .None }
+    .Some(RemoteFile {
+        dc: dc_id
+        size: .Some(size.to_u64())
+        location: .DocumentFileLocation { id, access_hash, file_reference: file_reference.clone(), thumb_size: "" }
+    })
+}
+
+/// A photo in the largest size there is.
+pub fn RemoteFile.of_photo(photo: telegore.api.Photo) -> Option<RemoteFile> {
+    let .Photo { id, access_hash, file_reference, sizes, dc_id, .. } = photo else { return .None }
+    let best: Option<(str, i64)> = .None
+    for s in sizes {
+        let (type, bytes) = match s {
+            .PhotoSize { type, size, .. } => (type.clone(), size.to_i64())
+            .Progressive { type, sizes: steps, .. } => (type.clone(), if steps.is_empty() { 0 } else { steps[steps.len() - 1].to_i64() })
+            _ => continue
+        }
+        if best is .Some((_, most)) && most >= bytes { continue }
+        best = .Some((type, bytes))
+    }
+    let .Some((thumb_size, bytes)) = best else { return .None }
+    .Some(RemoteFile {
+        dc: dc_id
+        size: .Some(bytes.to_u64())
+        location: .PhotoFileLocation { id, access_hash, file_reference: file_reference.clone(), thumb_size }
+    })
+}
+
+/// The document or photo of a message in `chat`.
+pub fn RemoteFile.of_message(message: telegore.api.Message, chat: telegore.api.InputPeer) -> Option<RemoteFile> {
+    let .Message { id, media: .Some(media), .. } = message else { return .None }
+    let found: Option<RemoteFile> = match media {
+        .Document { document: .Some(d), .. } => RemoteFile.of_document(d)
+        .Photo { photo: .Some(p), .. } => RemoteFile.of_photo(p)
+        _ => .None
+    }
+    let .Some(file) = found else { return .None }
+    file.origin = .Message { chat: chat.clone(), id }
+    .Some(file)
+}
+
+/// The same file with a location that Telegram accepts again. Nothing if it is gone or if nobody
+/// knows where it came from.
+pub fn Client.renew(mut c: Client, file: RemoteFile) -> Option<RemoteFile> needs { Network } fails { Error } {
+    let .Message { chat, id } = file.origin else { return .None }
+    for message in c.message(chat, id)? {
+        if RemoteFile.of_message(message, chat) is .Some(fresh) && file.is_same(fresh) { return .Some(fresh) }
+    }
+    .None
+}
+
+fn RemoteFile.is_same(a: RemoteFile, b: RemoteFile) -> bool {
+    match (a.location, b.location) {
+        (.DocumentFileLocation { id: x, .. }, .DocumentFileLocation { id: y, .. }) => x == y
+        (.PhotoFileLocation { id: x, .. }, .PhotoFileLocation { id: y, .. }) => x == y
+        _ => false
+    }
+}
+
+priv fn Client.message(mut c: Client, chat: telegore.api.InputPeer, id: i32) -> Vec<telegore.api.Message> needs { Network } fails { Error } {
+    let wanted: Vec<telegore.api.InputMessage> = [.ID { id }]
+    let reply = match chat {
+        .Channel { channel_id, access_hash } => c.call(telegore.api.channels.GetMessages { channel: .InputChannel { channel_id, access_hash }, id: wanted })?
+        .ChannelFromMessage { peer, msg_id, channel_id } => c.call(telegore.api.channels.GetMessages { channel: .FromMessage { peer: peer.get().clone(), msg_id, channel_id }, id: wanted })?
+        _ => c.call(telegore.api.messages.GetMessages { id: wanted })?
+    }
+    match reply {
+        .Messages { messages, .. } => messages.clone()
+        .Slice { messages, .. } => messages.clone()
+        .ChannelMessages { messages, .. } => messages.clone()
+        .NotModified { .. } => []
+    }
+}

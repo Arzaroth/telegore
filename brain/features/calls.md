@@ -23,6 +23,9 @@ and the names from `Options`.
 When signing in leads to another data centre while other calls wait for an answer, it
 fails with `CallsPending` and stays. Asking them again there could carry them out twice.
 
+A download that is stopped forgets the calls it still waits for. Their answers are
+ignored when they come.
+
 Whatever Telegram says unasked is kept for `Client.next_update`.
 
 ## Sources

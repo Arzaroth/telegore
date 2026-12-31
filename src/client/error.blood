@@ -20,6 +20,12 @@ pub enum Error {
     Unsupported { what: str }
     /// The numbers for a password check would give the password away, so it was not used.
     UnsafePasswordCheck
+    /// A file did not have as many bytes as were announced.
+    WrongSize { expected: u64, got: u64 }
+    /// Telegram did not keep a part of an upload.
+    PartLost
+    /// Bytes from the CDN are not those of the file. They were thrown away.
+    Unverified
     /// The system gave no random bytes.
     NoRandomness
 }

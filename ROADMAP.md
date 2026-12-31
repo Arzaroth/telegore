@@ -33,10 +33,12 @@ yardstick for complete.
 
 ## 2 - Files
 
-- [ ] Upload in parts, several at once, from anything that can be read.
-- [ ] Download whole or only a range, from the data centre that has the file.
-- [ ] Files served by Telegram's CDN.
-- [ ] Refresh a file reference that has expired.
+- [x] Upload in parts, several at once, from anything that can be read.
+      _Decided: [bytes in and bytes out](brain/decisions/DEC-20261231-c1d7e4-files-without-disk.md)._
+- [x] Download whole or only a range, from the data centre that has the file.
+- [x] Files served by Telegram's CDN.
+      _Decided: [it is not trusted](brain/decisions/DEC-20261231-5f2a90-cdn-is-not-trusted.md)._
+- [x] Refresh a file reference that has expired, for files from messages.
 
 ## 3 - Messages
 
