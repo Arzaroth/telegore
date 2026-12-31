@@ -95,7 +95,7 @@ pub fn open(key: AuthKey, direction: Direction, session: i64, packet: [u8]) -> M
 
 priv fn offset(direction: Direction) -> u64 { if direction == .ToServer { 0 } else { 8 } }
 
-priv fn key_of(key: AuthKey, direction: Direction, plain: [u8]) -> Vec<u8> {
+fn key_of(key: AuthKey, direction: Direction, plain: [u8]) -> Vec<u8> {
     let from = 88 + offset(direction)
     let h = std.crypto.Sha256.new()
     h.update(key.bytes[from..from + 32])
@@ -103,7 +103,7 @@ priv fn key_of(key: AuthKey, direction: Direction, plain: [u8]) -> Vec<u8> {
     h.finish()[8..24].to_vec()
 }
 
-priv fn packet_key(key: AuthKey, direction: Direction, message_key: [u8]) -> (telegore.crypto.Aes256, [u8; 32]) {
+fn packet_key(key: AuthKey, direction: Direction, message_key: [u8]) -> (telegore.crypto.Aes256, [u8; 32]) {
     let x = offset(direction)
     let first = std.crypto.Sha256.new()
     first.update(message_key)
