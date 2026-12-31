@@ -148,3 +148,41 @@ test "every data centre has an address, and others have none" {
         assert got.err() is .Some(.NoSuchCentre { dc }) && dc == 9
     }
 }
+
+priv fn greeting(proxy: bool, testing: bool) -> str needs { Network } fails { Error, std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let config = options(if proxy { 1 } else { port })
+    config.transport = if proxy {
+        .MtProxy { address: std.sys.SocketAddr.localhost(port), secret: Vec.filled(16, 0x99u8) }
+    } else { .Obfuscated }
+    let identity = known()
+    identity.testing = testing
+    Client.close(Client.connect(config, .Some(identity))?)
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Net.recv(peer, mut bytes)? > 0 {}
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+test "transport follows the identity to the right server and a proxy overrides direct addresses" {
+    provide { telegore.net.Local } {
+        assert greeting(false, true)? == "4a583215a4181b47931472063f2d6b307e905bba8a4cbe5bde7d3acc01b822a2"
+        assert greeting(true, true)? == "7b11786681f780c68376adc982f136a3cd584b0d943ccf22375b5ffb6c2a23e9"
+        assert greeting(true, false)? == "6be50150f07dfdea90307da8165cd9b2d48fdc087467dd67ce9d0338ec15978b"
+        let config = options(1)
+        config.transport = .MtProxy { address: std.sys.SocketAddr.localhost(1), secret: [] }
+        config.dc = std.i32.MAX
+        assert (try { Client.close(Client.connect(config, .None)?) }).err() is .Some(.NoSuchCentre { .. })
+    }
+}
+
+test "a random source that never gives a valid greeting fails before dialing" {
+    provide { Staged } {
+        let config = options(1)
+        config.transport = .Obfuscated
+        assert (try { Client.close(Client.connect(config, .None)?) }).err() is .Some(.Link { cause: .NoRandomness })
+    }
+}
