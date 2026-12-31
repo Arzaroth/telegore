@@ -6,8 +6,12 @@ A Telegram client library in [Blood](https://github.com/anomalyco/blood), with n
 dependencies. It speaks MTProto itself, as a user or a bot, and has every type and
 method of Telegram's API.
 
-**Status** Early. It signs in, moves files, sends and reads messages, follows updates
-and calls any method. What comes next is in the [roadmap](ROADMAP.md).
+**Status** Early. You can sign in by phone or QR code, run a bot, send albums,
+moderate groups and follow updates across restarts. The typed API covers layer 238.
+
+The client uses direct TCP connections and long-lived keys. It has no support yet
+for MTProxy, WebSocket, obfuscated transports, temporary keys or secret chats.
+See the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -15,7 +19,7 @@ library, which nobody has audited either. Try it with an account you can lose.
 ## Use
 
 ```sh
-blood pkg add https://github.com/Arzaroth/telegore.git --branch=master --caps=.Clock,.Net,.Random
+blood pkg add https://github.com/Arzaroth/telegore.git --tag=v0.1.0 --caps=.Clock,.Net,.Random
 ```
 
 ```blood

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-31
+
+This first release is unaudited. Try it with an account you can lose. It uses direct
+TCP connections and long-lived keys. Secret chats, temporary keys, MTProxy,
+WebSocket and obfuscated transports are still on the roadmap.
+
 - Connect to Telegram and call any method of API layer 238, with a typed reply.
 - Ask for the network, the clock and random bytes only.
 - Send several calls at once, and reconnect without running a call twice.
