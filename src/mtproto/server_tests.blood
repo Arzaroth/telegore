@@ -203,7 +203,7 @@ priv fn words(all: [u32]) -> std.bytes.Bytes {
     out
 }
 
-priv fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
+fn long(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
 
 priv fn result(request: i64, body: [u8]) -> std.bytes.Bytes {
     let out = words([RPC_RESULT])
@@ -237,10 +237,12 @@ pub enum Step {
     Refuse { code: i32, reason: str }
     /// Refuse, then hang up and expect the client on a new connection.
     Dismiss { code: i32, reason: str }
-    /// Say something first, then answer with it as well.
-    Tell { update: Vec<u8> }
+    /// Say something first, then answer.
+    Tell { update: Vec<u8>, body: Vec<u8> }
     Ignore
     HangUp
+    /// Stay silent until the client hangs up, then expect it on a new connection.
+    Lose
     /// Send these bytes as a whole packet, then hang up.
     Raw { bytes: Vec<u8> }
 }
@@ -348,12 +350,17 @@ pub fn Host.obey(mut h: Host, fd: std.os.Fd, packet: Vec<u8>) -> bool needs { st
                 put_frame(fd, h.peer.say(result(id, error_words(code, reason))))?
                 return false
             }
-            .Tell { update } => {
+            .Tell { update, body: answer } => {
                 put_frame(fd, h.peer.say(update))?
-                put_frame(fd, h.peer.say(result(id, update)))?
+                put_frame(fd, h.peer.say(result(id, answer)))?
             }
             .Ignore => {}
             .HangUp => return false
+            .Lose => {
+                let rest = std.bytes.Bytes.new()
+                while std.sys.Net.recv(fd, mut rest)? != 0 {}
+                return false
+            }
             .Raw { bytes } => {
                 put_frame(fd, bytes)?
                 return false

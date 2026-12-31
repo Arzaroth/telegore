@@ -12,6 +12,8 @@ and the names from `Options`.
 - **Broken connection.** The client connects again, waiting longer each time, and
   sends the unanswered calls [under the ids they had](../decisions/DEC-20261230-e2b85a-repeat-under-one-id.md).
   After `Options.reconnects` tries it gives up.
+- **Silence.** After `Options.quiet_seconds` without a word, the client asks whether anyone
+  is there and connects again when nobody is.
 - **Flood wait.** A refusal such as `FLOOD_WAIT_5` is waited out when it asks for at most
   `Options.patience_seconds`. A longer one is returned as an error, since the program
   knows better than the library what to do with an hour.
@@ -26,7 +28,7 @@ fails with `CallsPending` and stays. Asking them again there could carry them ou
 A download that is stopped forgets the calls it still waits for. Their answers are
 ignored when they come.
 
-Whatever Telegram says unasked is kept for `Client.next_update`.
+Whatever Telegram says unasked is kept for [`Client.next`](updates.md).
 
 ## Sources
 

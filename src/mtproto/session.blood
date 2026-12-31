@@ -9,6 +9,7 @@ const RPC_ERROR: u32 = 0x2144ca19
 const NEW_SESSION: u32 = 0x9ec20908
 const BAD_SERVER_SALT: u32 = 0xedab447b
 const BAD_MESSAGE: u32 = 0xa7eff811
+const PING: u32 = 0x7abe77ec
 const PONG: u32 = 0x347773c5
 const ACKS: u32 = 0x62d6b459
 const FUTURE_SALTS: u32 = 0xae500895
@@ -94,6 +95,14 @@ pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent
     if s.wrapped.len() == REMEMBERED { s.wrapped.pop_first() }
     s.wrapped.insert(container, message)
     Sent { message, sequence, packet }
+}
+
+/// A question that only shows that someone is there.
+pub fn Session.ping(mut s: Session, now: std.time.Timestamp) -> std.bytes.Bytes needs { std.sys.Random } fails { std.os.Errno } {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(PING)
+    body.push_u64_le(now.ns.to_u64())
+    s.send(now, body)?.packet
 }
 
 /// The same message once more, for when the connection broke. The server runs it only once.

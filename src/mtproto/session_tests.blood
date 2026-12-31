@@ -296,6 +296,27 @@ test "a broken connection repeats what was in flight, as it was" {
     }
 }
 
+test "an interruption is said once, and a ping is not one" {
+    provide { std.sys.Random.Live } {
+        let (x, p) = talk(0)?
+        assert !x.was_interrupted()
+        x.reconnected()?
+        assert x.was_interrupted() && !x.was_interrupted()
+        let pong = words([PONG])
+        long(mut pong, 1)
+        long(mut pong, 2)
+        let fresh = words([NEW_SESSION])
+        for n in [1i64, 2, 3] { long(mut fresh, n) }
+        x.receive(NOW, p.say(pong))?
+        assert !x.was_interrupted()
+        x.receive(NOW, p.say(fresh))?
+        x.receive(NOW, p.say(pong))?
+        assert x.was_interrupted() && !x.was_interrupted()
+        x.ping(NOW)?
+        assert std.bytes.load_u32_le(next(mut x, p)?.2, 0) == PING && x.unanswered() == 0
+    }
+}
+
 priv fn flood(request: i64, reason: str) -> std.bytes.Bytes {
     let refusal = words([RPC_ERROR, 420])
     telegore.tl.put_bytes(mut refusal, std.bytes.of_str(reason))

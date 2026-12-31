@@ -91,6 +91,8 @@ pub fn Client.sign_out(mut c: Client) needs { Network } fails { Error } {
     let _ = c.call(telegore.api.auth.LogOut {})?
     c.own = .None
     c.book = AddressBook.new()
+    c.feed = Feed.idle()
+    c.exchange.hush()
 }
 
 priv fn Client.try_password(mut c: Client, secret: str) -> telegore.api.User needs { Network } fails { Error } {

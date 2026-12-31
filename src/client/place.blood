@@ -1,0 +1,50 @@
+namespace telegore
+
+const PLACE_MARK: u32 = 0x31706774
+const PLACE_START: u64 = 20
+const PLACE_ENTRY: u64 = 13
+
+/// How far a program has read what happens in an account. Keep it to go on from there after a
+/// restart.
+@derive(Eq, Show)
+pub struct Place {
+    pub pts: i32
+    pub qts: i32
+    pub date: i32
+    pub seq: i32
+    /// Channels count on their own.
+    pub channels: std.BTreeMap<i64, i32>
+    /// Channels with something the program did not get yet.
+    pub behind: Vec<i64> = []
+}
+
+fn Place.of(state: telegore.api.updates.State) -> Place { Place { pts: state.pts, qts: state.qts, date: state.date, seq: state.seq, channels: std.BTreeMap.new() } }
+
+pub fn Place.to_bytes(p: Place) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(PLACE_MARK)
+    for n in [p.pts, p.qts, p.date, p.seq] { out.push_u32_le(n.to_u32()) }
+    for (id, pts) in p.channels.entries_cloned() {
+        out.push_u64_le(id.to_u64())
+        out.push_u32_le(pts.to_u32())
+        out.push_byte(if p.behind.contains(id) { 1 } else { 0 })
+    }
+    out.into_vec()
+}
+
+/// Nothing if these bytes are not a place.
+pub fn Place.from_bytes(bytes: [u8]) -> Option<Place> {
+    if bytes.len() < PLACE_START || (bytes.len() - PLACE_START) % PLACE_ENTRY != 0 || std.bytes.load_u32_le(bytes, 0) != PLACE_MARK { return .None }
+    let channels: std.BTreeMap<i64, i32> = std.BTreeMap.new()
+    let behind: Vec<i64> = []
+    let at = PLACE_START
+    while at < bytes.len() {
+        let id = std.bytes.load_u64_le(bytes, at).to_i64()
+        channels.insert(id, number(bytes, at + 8))
+        if bytes[at + 12] != 0 { behind.push(id) }
+        at += PLACE_ENTRY
+    }
+    .Some(Place { pts: number(bytes, 4), qts: number(bytes, 8), date: number(bytes, 12), seq: number(bytes, 16), channels, behind })
+}
+
+priv fn number(bytes: [u8], at: u64) -> i32 { std.bytes.load_u32_le(bytes, at).to_i32() }

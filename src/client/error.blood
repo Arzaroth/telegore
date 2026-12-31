@@ -26,6 +26,9 @@ pub enum Error {
     PartLost
     /// Bytes from the CDN are not those of the file. They were thrown away.
     Unverified
+    /// Telegram dropped some of what happened while the program was away. What comes next is complete
+    /// again.
+    Missed
     /// The system gave no random bytes.
     NoRandomness
 }

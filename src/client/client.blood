@@ -3,6 +3,7 @@ namespace telegore
 
 const NS_PER_SECOND: u64 = 1_000_000_000
 const HANDSHAKES: u64 = 3
+const FOREVER: u64 = 1 << 62
 
 pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 
@@ -29,6 +30,9 @@ pub struct Options {
     pub keys: Vec<telegore.crypto.RsaKey> = []
     /// Addresses that go before `address` and before Telegram's own.
     pub centres: Vec<Centre> = []
+    /// After this long without a word from Telegram, ask whether it is still there. As long again
+    /// without an answer, and the client connects anew. 0 for never.
+    pub quiet_seconds: u64 = 60
     /// How many parts of a file may be on their way at once.
     pub parts_at_once: u64 = 4
 }
@@ -43,6 +47,10 @@ pub linear struct Client {
     priv trusted: Vec<telegore.crypto.RsaKey>
     priv book: AddressBook
     priv own: Option<i64> = .None
+    priv feed: Feed
+    /// When the last packet came, and when the last question whether anyone is there went out.
+    priv heard: u64
+    priv pinged: u64 = 0
 }
 
 /// A call on its way. Give it to [[telegore.Client.wait]].
@@ -77,11 +85,13 @@ fn Client.connect_to(options: Options, dc: i32, testing: bool, trusted: Vec<tele
         away: Vec.new_linear()
         trusted: trusted.clone()
         book: AddressBook.new()
+        feed: Feed.idle()
+        heard: std.sys.Clock.now()
     }
 }
 
 pub fn Client.close(move c: Client) needs { Network } {
-    let Client { link, away, trusted: _, book: _, own: _, options: _, exchange: _, identity: _ } = move c
+    let Client { link, away, trusted: _, book: _, own: _, feed: _, heard: _, pinged: _, options: _, exchange: _, identity: _ } = move c
     Vec.drain_with(move away) { move a => Away.close(move a) }
     telegore.net.Link.close(move link)
 }
@@ -110,22 +120,9 @@ pub fn Client.start<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> Tick
 /// Waits for the reply to a call.
 pub fn Client.wait<R, C: telegore.tl.Call<R>>(mut c: Client, ticket: Ticket<C>) -> R from {} needs { Network } fails { Error } {
     let body = c.reply(ticket.number)?
+    c.overhear(body)
     let wire = telegore.tl.Reader.new(body)
     telegore.tl.Call.read_reply<C>(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
-}
-
-/// The next thing Telegram says unasked, or nothing if it stays silent for `seconds`.
-pub fn Client.next_update(mut c: Client, seconds: u64) -> Option<telegore.api.Updates> from {} needs { Network } fails { Error } {
-    let deadline = std.sys.Clock.now() + seconds * NS_PER_SECOND
-    loop {
-        if c.exchange.update() is .Some(body) {
-            let wire = telegore.tl.Reader.new(body)
-            return .Some(telegore.tl.read_last(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } })
-        }
-        if std.sys.Clock.now() >= deadline { return .None }
-        c.exchange.settle(std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
-        c.advance(deadline)?
-    }
 }
 
 fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails { Error } {
@@ -142,12 +139,15 @@ fn Client.reply(mut c: Client, number: u64) -> Vec<u8> needs { Network } fails {
 }
 
 /// Sends what is due and takes in one packet, if one comes before `deadline`.
-priv fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error } {
+fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error } {
     let wall = std.sys.Clock.wall()
     let until = deadline
     if (c.exchange.wake(wall) catch { _ => fail .NoRandomness }) is .Some(next) {
         until = std.num.min(deadline, std.sys.Clock.now() + (next.ns - wall.ns).to_u64())
     }
+    let quiet = if c.options.quiet_seconds == 0 { FOREVER } else { c.options.quiet_seconds * NS_PER_SECOND }
+    let asked = c.pinged > c.heard
+    until = std.num.min(until, (if asked { c.pinged } else { c.heard }) + quiet)
     c.flush()?
     let packet = c.link.receive(until) catch {
         cause => {
@@ -156,7 +156,17 @@ priv fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { E
         }
     }
     if packet is .Some(p) {
+        c.heard = std.sys.Clock.now()
         c.exchange.receive(std.sys.Clock.wall(), p) catch { cause => fail .Exchange { cause } }
+        c.flush()?
+        return
+    }
+    let now = std.sys.Clock.now()
+    if asked && now >= c.pinged + quiet {
+        c.reconnect(.Closed)?
+    } else if !asked && now >= c.heard + quiet {
+        c.exchange.ping(std.sys.Clock.wall()) catch { _ => fail .NoRandomness }
+        c.pinged = now
         c.flush()?
     }
 }
@@ -188,6 +198,7 @@ priv fn Client.reconnect(mut c: Client, cause: telegore.net.LinkError) needs { N
         }
         let old = std.mem.replace(mut c.link, move fresh)
         telegore.net.Link.close(move old)
+        c.heard = std.sys.Clock.now()
         c.exchange.reconnected() catch { _ => fail .NoRandomness }
         return
     }
@@ -204,6 +215,8 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
     let now = std.sys.Clock.wall()
     let session = telegore.mtproto.Session.new(agreed, now) catch { _ => fail .NoRandomness }
     c.exchange.moved(session)
+    c.feed = Feed.idle()
+    c.heard = std.sys.Clock.now()
     c.identity = Identity { dc, testing, key: agreed.key, salt: agreed.salt }
     let old = std.mem.replace(mut c.link, move fresh)
     telegore.net.Link.close(move old)

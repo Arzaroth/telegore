@@ -4,7 +4,7 @@ const PAGE: i32 = 100
 
 /// Messages from the newest to the oldest, fetched as they are asked for.
 pub struct History {
-    priv place: Place
+    priv place: Scope
     priv page: std.VecDeque<telegore.api.Message>
     priv id_bound: i32
     priv date_bound: i32
@@ -16,7 +16,7 @@ pub struct History {
     priv over: bool = false
 }
 
-priv enum Place {
+priv enum Scope {
     Chat { chat: telegore.api.InputPeer }
     Search { chat: telegore.api.InputPeer, words: str, filter: telegore.api.MessagesFilter }
     Everywhere { words: str }
@@ -33,9 +33,9 @@ pub fn History.search(chat: telegore.api.InputPeer, words: str, filter: telegore
 /// Messages with these words in any chat.
 pub fn History.everywhere(words: str) -> History { History.from(.Everywhere { words: words.clone() }) }
 
-priv fn History.from(place: Place) -> History { History.within(place, 0, 0) }
+priv fn History.from(place: Scope) -> History { History.within(place, 0, 0) }
 
-priv fn History.within(place: Place, id_bound: i32, date_bound: i32) -> History {
+priv fn History.within(place: Scope, id_bound: i32, date_bound: i32) -> History {
     History { place: place.clone(), page: std.VecDeque.new(), id_bound, date_bound, offset_id: id_bound, offset_date: date_bound, offset_peer: .Empty }
 }
 
