@@ -114,3 +114,15 @@ test "a failed write retires the stream before another frame can be sent" {
         assert (try link.receive(0)).err() is .Some(.Closed)
     }
 }
+
+test "an expired deadline stops both obfuscated routes before dialing" {
+    provide { Local } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let address = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let deadline = std.sys.Clock.now()
+        assert (try { Link.close(Link.disguised_until(address, [], 0, deadline)?) }).err() is .Some(.Closed)
+        assert (try { Link.close(Link.disguised_until(address, [0u8; 16], 2, deadline)?) }).err() is .Some(.Closed)
+        assert !readable(listener, std.sys.Clock.now() + 10_000_000)?
+    }
+}
