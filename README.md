@@ -147,8 +147,11 @@ Call [`Chat.next_rekey`](brain/features/secret-chats.md#rotate-the-key) on
 a timer and after sending or receiving messages. Send each returned call
 to keep key rotation working in both directions.
 
-Use this for testing. [The remaining work](ROADMAP.md) includes
-recovery after a restart and encrypted attachments. The library cannot enforce
+[Save and restore](brain/features/secret-chats.md#resume-after-a-restart)
+a chat with a separate storage key. Persist the newest revision and update
+position together. Keep only one live owner of the chat.
+
+Use this for testing. [Encrypted attachments](ROADMAP.md) remain planned. The library cannot enforce
 disappearing messages in your app.
 
 ## Why trust it

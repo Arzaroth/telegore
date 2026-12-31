@@ -1,7 +1,7 @@
 # Secret chats
 
-This is an experimental interface for new MTProto 2.0 chats. Restart
-recovery and attachment handling are still on the [roadmap](../../ROADMAP.md).
+This is an experimental interface for new MTProto 2.0 chats. Encrypted
+attachments are still on the [roadmap](../../ROADMAP.md).
 Use a test account.
 
 ## Start a chat
@@ -120,6 +120,65 @@ Telegram as well. A discarded chat update ends the local chat. Release
 its state with `Chat.close(move chat)`. The cloud identity cannot restore
 this state.
 
+## Resume after a restart
+
+Save a chat separately from the cloud identity. Use a dedicated random
+32-byte storage key from a protected key store. Keep the key and the
+trusted latest revision separate from the encrypted bytes. Choose a new
+revision for every write, including a retry after an uncertain write.
+Here `account_id` is the signed-in user and `revision` is the value being
+committed.
+
+```blood
+let slot = telegore.secret.SnapshotSlot {
+    account_id
+    chat_id: chat.id()
+    revision
+}
+let time = telegore.secret.SnapshotTime {
+    monotonic: std.sys.Clock.now() / 1_000_000_000
+    unix_seconds: (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+}
+let bytes = chat.save(storage_key, slot, time)?
+```
+
+Commit the snapshot, update position, application changes and list of
+calls still awaiting RPC results atomically. Save after preparing each
+call and **before** sending it. If a save fails, keep the live chat and
+retry persistence. Do not send new traffic from an older revision.
+
+On restart, use `telegore.secret.Chat.restore(bytes, storage_key, slot, time)`
+with the last committed slot and fresh clock readings. Supply the same
+monotonic clock used by `next_rekey`. Downtime counts toward the next
+rotation. Only one process may own the current chat. Restoring a snapshot
+twice can reuse a sequence number. If the record or its trusted revision
+is lost, discard the chat and negotiate a new one.
+
+- `chat.outstanding_ids()` lists retained, unacknowledged calls in send
+  order. The peer may have received a call without acknowledging it yet.
+  For an uncertain RPC, use `chat.retry(random_id)` to recover its exact
+  call or the deletion that replaced it. Send only calls whose result
+  is still unknown. A missing id means the bounded history has no copy.
+  Never reconstruct it as new text.
+- Continue draining replays, buffered messages and rotation replies as
+  above. Persist the new snapshot and update position together after
+  consuming events. The application stores its own message history, expiration timers and
+  RPC result log separately.
+- During setup use `pending.save(storage_key, slot)` and
+  `telegore.secret.Pending.restore(bytes, storage_key, slot)`. Use the
+  corresponding `Acceptance` methods for the recipient. The original
+  acceptance call remains available for retries.
+
+The [snapshot format](../decisions/DEC-20261231-b3bd82-secret-state.md)
+authenticates the version, stage, account, chat and revision with AES-GCM.
+A wrong key, altered bytes or a mismatched slot gives `BadSnapshot`.
+Replaying the old slot with the old bytes will still work. Keep revisions
+in trusted storage and exclude old snapshots from backups. Protect and
+retire storage keys with their snapshots so retired chat keys cannot be
+recovered from old copies. Never reuse a nonce under a key. The library
+draws a fresh 96-bit nonce for every save. Rotate the storage key before
+2³² saves across all writers.
+
 ## Sources
 
 - [Decision](../decisions/DEC-20261231-4e96ca-secret-chats.md)
@@ -129,6 +188,10 @@ this state.
 - [Gap recovery](../../src/secret/recovery.blood)
 - [Key rotation](../../src/secret/rekey.blood)
 - [Key transitions](../../src/secret/transition.blood)
+- [Snapshot protection](../../src/secret/storage.blood)
+- [Saved chat](../../src/secret/state.blood)
+- [Saved queues](../../src/secret/queue_state.blood)
+- [Saved rotation](../../src/secret/rotation_state.blood)
 - [Message order](../../src/secret/messages.blood)
 - [Optional fields](../../src/secret/fields.blood)
 - [Packet protection](../../src/secret/packet.blood)
