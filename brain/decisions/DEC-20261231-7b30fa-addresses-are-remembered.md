@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** The client remembers the access number of every person and channel its functions see, in memory. A number from a shortened mention never replaces a full one. The program can take them out as bytes and put them back. Someone never seen is `None`, not an error.
+**What** The client remembers the access number of every person and channel its functions see, in memory. Numbers from shortened mentions are skipped, since requests refuse them, and `Client.writer_of` points to the message instead. The program can take them out as bytes and put them back. Someone never seen is `None`, not an error.
 
 **Why** Telegram refuses requests without the number and gives it only in passing. The library opens no file, so storing is up to the program, like the identity.
 
