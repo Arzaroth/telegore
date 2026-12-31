@@ -4,6 +4,8 @@ const ACKNOWLEDGE_AT: u64 = 16
 
 /// What became of a call.
 pub enum Outcome {
+    /// The key expired before the reply arrived. The call may have run.
+    KeyExpired
     Answered { body: Vec<u8> }
     Refused { code: i32, reason: str }
 }
@@ -111,6 +113,22 @@ pub fn Exchange.moved(mut x: Exchange, session: Session) {
     x.packets.clear()
     x.introduced = false
     x.session = session.clone()
+}
+
+/// A different key has a different replay cache. Only postponed calls are safe to send again.
+pub fn Exchange.rotated(mut x: Exchange, session: Session) {
+    x.expire()
+    x.interrupted = true
+    x.session = session.clone()
+}
+
+fn Exchange.expire(mut x: Exchange) {
+    let numbers: Vec<u64> = []
+    x.sent.for_each() { _, c => numbers.push(c.number) }
+    for number in numbers { x.outcomes.insert(number, .KeyExpired) }
+    x.sent.clear()
+    x.packets.clear()
+    x.introduced = false
 }
 
 /// Sends the postponed calls that are due. Returns when the next one is.

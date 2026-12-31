@@ -69,9 +69,13 @@ yardstick for complete.
       _Decided in [WebSocket](brain/decisions/DEC-20261231-919a6d-websocket.md)._
 - [ ] Secure WebSocket (WSS).
 
+## 6 - Session keys
+
+- [x] Opt into temporary authorization keys for cloud chats.
+      _Decided in [Temporary keys](brain/decisions/DEC-20261231-f66475-temporary-keys.md)._
+
 ## Later
 
-- [ ] Temporary keys, so that a stolen session is less useful (PFS).
 - [ ] Secret chats.
 - [ ] The processor's AES instructions, when Blood offers them.
 

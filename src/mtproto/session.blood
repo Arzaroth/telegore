@@ -83,6 +83,10 @@ pub fn Session.new(agreed: Agreed, now: std.time.Timestamp) -> Session needs { s
 /// Packs `body`, a serialized method call, with whatever acknowledgements are due.
 pub fn Session.send(mut s: Session, now: std.time.Timestamp, body: [u8]) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
     let message = s.next_id(now)
+    s.send_as(now, message, body)?
+}
+
+fn Session.send_as(mut s: Session, now: std.time.Timestamp, message: i64, body: [u8]) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
     let sequence = s.next_sequence(true)
     let notices = s.take_notices()
     if notices.is_empty() { return Sent { message, sequence, packet: s.pack(message, sequence, body)? } }
@@ -219,7 +223,7 @@ priv fn Session.unwrapped(s: Session, id: i64) -> i64 { s.wrapped.get_cloned(id)
 pub fn Session.server_seconds(s: Session, now: std.time.Timestamp) -> i64 { now.ns / NS_PER_SECOND + s.skew_seconds }
 
 /// Server time in the high half and always rising, as message ids must be.
-priv fn Session.next_id(mut s: Session, now: std.time.Timestamp) -> i64 {
+fn Session.next_id(mut s: Session, now: std.time.Timestamp) -> i64 {
     let seconds = s.server_seconds(now)
     let fraction = ((now.ns % NS_PER_SECOND) << 32) / NS_PER_SECOND
     let id = ((seconds << 32) | fraction) & ~3

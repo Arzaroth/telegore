@@ -7,6 +7,10 @@ pub enum Error {
     Refused { code: i32, reason: str }
     /// No answer in time. The call may still have been carried out.
     TimedOut
+    /// The temporary key expired with this call in flight. Its outcome is unknown.
+    KeyExpired
+    /// Telegram declined to bind a temporary key.
+    BindingFailed
     Link { cause: telegore.net.LinkError }
     Handshake { cause: telegore.mtproto.HandshakeError }
     Exchange { cause: telegore.mtproto.ExchangeError }

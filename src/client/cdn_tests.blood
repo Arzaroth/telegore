@@ -160,3 +160,22 @@ impl telegore.tl.Object for Hashes {
     fn write(value: Hashes, mut wire: std.bytes.Bytes) { telegore.tl.write_vector(value.all, mut wire) }
     fn read(mut wire: telegore.tl.Reader) -> Hashes fails { telegore.tl.Bad } { Hashes { all: telegore.tl.read_vector(mut wire)? } }
 }
+
+test "temporary keys bind only at home for a download from a CDN" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let hidden = sealed(b"blood", 0)
+        let (port, away) = telegore.mtproto.play([expect(ask_cdn(0), copy(hidden))])?
+        defer { assert std.sys.Thread.join(move away) == [HELLO] }
+        let steps: Vec<telegore.mtproto.Step> = [bound(), sent_to_cdn([hash_of(hidden, 0)])]
+        for s in way(port, CDN) { steps.push(s.clone()) }
+        let (home, server) = telegore.mtproto.play(steps)?
+        let got = try {
+            let client = Client.connect(using_keys(home), .Some(known()))?
+            defer Client.close(move client)
+            client.download(stored(5))?
+        }
+        let calls = std.sys.Thread.join(move server)
+        assert calls.len() == 4 && calls[0] == BIND
+        assert got is .Ok(bytes) && bytes[..] == b"blood"
+    }
+}

@@ -7,6 +7,7 @@ namespace telegore.mtproto
 const REQ_PQ_MULTI: u32 = 0xbe7e8ef1
 const RES_PQ: u32 = 0x05162463
 const PQ_INNER_DATA_DC: u32 = 0xa9f55f95
+const PQ_INNER_DATA_TEMP_DC: u32 = 0x56fddf88
 const REQ_DH_PARAMS: u32 = 0xd712e4be
 const SERVER_DH_PARAMS_OK: u32 = 0xd0e8075c
 const SERVER_DH_INNER_DATA: u32 = 0xb5890dba
@@ -73,12 +74,21 @@ pub fn request_pq() -> PqRequested needs { std.sys.Random } fails { HandshakeErr
 
 /// `dc` is the number of the data centre, plus 10000 on the test servers.
 pub fn PqRequested.request_dh(p: PqRequested, answer: Vec<u8>, keys: [telegore.crypto.RsaKey], dc: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
+    p.request_key(answer, keys, dc, 0)?
+}
+
+pub fn PqRequested.request_temporary(p: PqRequested, answer: Vec<u8>, keys: [telegore.crypto.RsaKey], dc: i32, seconds: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
+    if seconds <= 0 { fail .Malformed }
+    p.request_key(answer, keys, dc, seconds)?
+}
+
+priv fn PqRequested.request_key(p: PqRequested, answer: Vec<u8>, keys: [telegore.crypto.RsaKey], dc: i32, seconds: i32) -> DhRequested needs { std.sys.Random } fails { HandshakeError } {
     let offer = read_pq(answer, p.nonce) catch { _ => fail .Malformed }
     let .Some(chosen) = keys.find_index({ k => offer.fingerprints.contains(k.fingerprint) }) else { fail .UnknownKey }
     let .Some((small, large)) = telegore.crypto.factor(offer.pq) else { fail .Malformed }
     let new_nonce = random(32)?
     let inner = std.bytes.Bytes.new()
-    inner.push_u32_le(PQ_INNER_DATA_DC)
+    inner.push_u32_le(if seconds == 0 { PQ_INNER_DATA_DC } else { PQ_INNER_DATA_TEMP_DC })
     put_number(mut inner, offer.pq)
     put_number(mut inner, small)
     put_number(mut inner, large)
@@ -86,6 +96,7 @@ pub fn PqRequested.request_dh(p: PqRequested, answer: Vec<u8>, keys: [telegore.c
     inner.push_bytes(offer.server_nonce)
     inner.push_bytes(new_nonce)
     inner.push_u32_le(dc.to_u32())
+    if seconds > 0 { inner.push_u32_le(seconds.to_u32()) }
     let sealed = keys[chosen].encrypt(inner) catch { _ => fail .NoRandomness }
 
     let request = std.bytes.Bytes.new()
@@ -240,7 +251,7 @@ priv fn temporary_key(new_nonce: [u8], server_nonce: [u8]) -> (telegore.crypto.A
     (telegore.crypto.Aes256.new(key), iv.into_vec())
 }
 
-priv fn sha1_pair(a: [u8], b: [u8]) -> [u8; 20] {
+fn sha1_pair(a: [u8], b: [u8]) -> [u8; 20] {
     let h = std.crypto.Sha1.new()
     h.update(a)
     h.update(b)

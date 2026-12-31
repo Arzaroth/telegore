@@ -1,0 +1,74 @@
+namespace telegore.mtproto
+
+test "temporary handshake carries its lifetime and refuses a nonpositive one" {
+    provide { std.sys.Random.Live } {
+        let s = Server.new()
+        let a = request_pq()?
+        let answer = s.answer_pq(a.request)?
+        assert (try a.request_temporary(answer, Server.keys(), 2, 0)).err() == .Some(HandshakeError.Malformed)
+        let b = a.request_temporary(answer, Server.keys(), 10_002, 900)?
+        let _ = s.answer_dh(b.request)?
+        assert s.dc == 10_002 && s.lifetime == 900
+    }
+}
+
+test "temporary binding proof matches Python hashlib and OpenSSL AES" {
+    provide { std.sys.Random.Live } {
+        let (s, _) = begin()?
+        let bytes: [u8; 256] = [0; 256]
+        for i in 0..256 { bytes[i] = i.to_u8() }
+        s.key = AuthKey.new(bytes)
+        s.id = 424242
+        let noise = [i.to_u8() for i in 0..24]
+        let proof = s.binding_proof(shared_key(), 123456789012, 1700086400, 98765, noise)
+        assert proof == hex("ce18de6f6cfbcf4aefd1a0dd13a087f0157381e2e63bd8ad48018cd60bd3339b5d39c034b82fd19959cb101359e1553a165c2c16a36d08619017de3cf90a94472e819458d017fd16d3951925c4b933024295f81db8f9ad43d2df23fe4579da970ace74cf3a9dcc11")
+    }
+}
+
+fn Host.check_binding(h: Host, message: i64, body: Vec<u8>) fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(body)
+    r.expect(0xcdd42a05)?
+    assert h.server.lifetime == 86400
+    assert h.permanent.id != h.peer.key.id && r.u64()? == h.permanent.id
+    let nonce = r.u64()?
+    let expires = r.i32()?
+    assert expires == 1700086400
+    let proof = r.bytes()?.to_vec()
+    assert proof.len() == 104 && r.remaining() == 0
+    assert std.bytes.load_u64_le(proof, 0) == h.permanent.id
+    let (cipher, iv) = binding_cipher(h.permanent, proof[8..24])
+    let plain = proof[24..].to_vec()
+    cipher.ige_decrypt(iv, mut plain)
+    assert std.crypto.sha1(plain[..72])[4..] == proof[8..24]
+    let inner = telegore.tl.Reader.new(plain)
+    let _ = inner.take(16)?
+    assert inner.i64()? == message
+    inner.expect(0)?
+    inner.expect(40)?
+    inner.expect(0x75a3f765)?
+    assert inner.u64()? == nonce && inner.u64()? == h.peer.key.id
+    assert inner.u64()? == h.permanent.id && inner.i64()? == h.peer.session
+    assert inner.i32()? == expires && inner.remaining() == 8
+}
+
+test "temporary key rotation preserves answers and delays but retires uncertain calls" {
+    provide { std.sys.Random.Live } {
+        let (s, peer) = begin()?
+        let x = Exchange.new(s, [], 10)
+        let answered = x.call(NOW, [1, 0, 0, 0])?
+        let one = next(mut x, peer)?.0
+        x.receive(NOW, peer.say(result(one, words([123]))))?
+        let delayed = x.call(NOW, [2, 0, 0, 0])?
+        let two = next(mut x, peer)?.0
+        x.receive(NOW, peer.say(result(two, error_words(420, "FLOOD_WAIT_2"))))?
+        let unknown = x.call(NOW, [3, 0, 0, 0])?
+        let (fresh, other) = begin()?
+        x.rotated(fresh)
+        assert x.was_interrupted() && x.outgoing().is_none()
+        assert x.outcome(answered) is .Some(.Answered { body }) && body == words([123]).into_vec()
+        assert x.outcome(unknown) is .Some(.KeyExpired)
+        assert x.outcome(delayed).is_none() && x.unanswered() == 1
+        let _ = x.wake(std.time.Timestamp { ns: NOW.ns + 2_000_000_000 })?
+        assert next(mut x, other)?.2 == [2u8, 0, 0, 0]
+    }
+}

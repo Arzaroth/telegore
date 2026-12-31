@@ -1,0 +1,67 @@
+namespace telegore.mtproto
+
+const BIND_AUTH_KEY_INNER: u32 = 0x75a3f765
+
+/// The inner proof must carry the same message id as the enclosing call.
+pub fn Session.bind_temporary(mut s: Session, now: std.time.Timestamp, permanent: AuthKey, expires_at: i32) -> Sent needs { std.sys.Random } fails { std.os.Errno } {
+    let message = s.next_id(now)
+    let noise = std.sys.Random.bytes(32)?
+    let nonce = std.bytes.load_u64_le(noise, 0)
+    let proof = s.binding_proof(permanent, message, expires_at, nonce, noise[8..])
+    let call = telegore.api.auth.BindTempAuthKey {
+        perm_auth_key_id: permanent.id.to_i64()
+        nonce: nonce.to_i64()
+        expires_at
+        encrypted_message: proof
+    }
+    let body = std.bytes.Bytes.new()
+    call.write(mut body)
+    s.send_as(now, message, body)?
+}
+
+fn Session.binding_proof(s: Session, permanent: AuthKey, message: i64, expires_at: i32, nonce: u64, noise: [u8]) -> Vec<u8> {
+    let plain = std.bytes.Bytes.new()
+    plain.push_bytes(noise[..16])
+    plain.push_u64_le(message.to_u64())
+    plain.push_u32_le(0)
+    plain.push_u32_le(40)
+    plain.push_u32_le(BIND_AUTH_KEY_INNER)
+    plain.push_u64_le(nonce)
+    plain.push_u64_le(s.key.id)
+    plain.push_u64_le(permanent.id)
+    plain.push_u64_le(s.id.to_u64())
+    plain.push_u32_le(expires_at.to_u32())
+
+    let digest = std.crypto.sha1(plain)
+    let (cipher, iv) = binding_cipher(permanent, digest[4..])
+    plain.push_bytes(noise[16..])
+    cipher.ige_encrypt(iv, mut plain.slice_mut(0, 80))
+    let proof = std.bytes.Bytes.new()
+    proof.push_u64_le(permanent.id)
+    proof.push_bytes(digest[4..])
+    proof.push_bytes(plain)
+    proof.into_vec()
+}
+
+/// Only the inner proof uses the MTProto 1.0 key schedule.
+fn binding_cipher(permanent: AuthKey, message_key: [u8]) -> (telegore.crypto.Aes256, Vec<u8>) {
+    let bytes = permanent.expose()
+    let a = sha1_pair(message_key, bytes[..32])
+    let h = std.crypto.Sha1.new()
+    h.update(bytes[32..48])
+    h.update(message_key)
+    h.update(bytes[48..64])
+    let b = h.finish()
+    let c = sha1_pair(bytes[64..96], message_key)
+    let d = sha1_pair(message_key, bytes[96..128])
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(a[..8])
+    key.push_bytes(b[8..])
+    key.push_bytes(c[4..16])
+    let iv = std.bytes.Bytes.new()
+    iv.push_bytes(a[8..])
+    iv.push_bytes(b[..8])
+    iv.push_bytes(c[16..])
+    iv.push_bytes(d[..8])
+    (telegore.crypto.Aes256.new(key), iv.into_vec())
+}
