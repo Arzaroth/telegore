@@ -14,6 +14,12 @@ between two numbers into a jump. So the timing is
 with `mise run timing`, which finds no difference any more. That is no proof that there
 is none.
 
+With [temporary keys](../decisions/DEC-20261231-f66475-temporary-keys.md), the
+permanent key protects only a binding proof. This proof uses MTProto 1.0 and
+covers the temporary session, both keys’ ids, a nonce and the expiry. The enclosing
+MTProto 2.0 request uses the temporary key and the same message id. The identity
+retains the permanent salt. No temporary key enters the saved identity.
+
 ## The server
 
 - Its public key is one of [those Telegram publishes](../../src/crypto/rsa.blood),
@@ -38,6 +44,7 @@ the API is tested with come from the schema, not from the code under test.
 
 ## Sources
 
+- [src/mtproto/binding.blood](../../src/mtproto/binding.blood)
 - [src/crypto/aes.blood](../../src/crypto/aes.blood)
 - [src/crypto/bignum.blood](../../src/crypto/bignum.blood)
 - [bench/timing.blood](../../bench/timing.blood)

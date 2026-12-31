@@ -31,6 +31,20 @@ wraps the ordinary MTProto exchange and leaves its authentication checks in plac
 A failed write may have sent only part of a frame. The link then refuses further
 reads and writes. The client must reconnect before sending again.
 
+## Temporary keys
+
+With `Options.temporary_keys` the first API call waits for a successful binding.
+The client tries a rejected proof once more for `ENCRYPTED_MESSAGE_INVALID`,
+then surfaces the refusal so the program can decide whether to start a new sign-in.
+It never silently replaces the saved identity. The client requests a day and
+starts renewal one minute early, on the next use. Transport error 404 also
+starts renewal. The first call under the replacement key carries the introduction.
+
+An ordinary reconnect keeps the key and request ids. A [new key](../decisions/DEC-20261231-f66475-temporary-keys.md)
+keeps replies already received and calls Telegram asked to postpone. In-flight
+calls end with `KeyExpired`, since the server might have run them. The update
+stream checks for gaps as it does after a disconnect.
+
 ## When something goes wrong
 
 - **Broken connection.** The client connects again, waiting longer each time, and
@@ -56,6 +70,7 @@ Whatever Telegram says unasked is kept for [`Client.next`](updates.md).
 
 ## Sources
 
+- [src/client/temporary.blood](../../src/client/temporary.blood)
 - [src/client/client.blood](../../src/client/client.blood)
 - [src/client/error.blood](../../src/client/error.blood)
 - [src/client/centre.blood](../../src/client/centre.blood)

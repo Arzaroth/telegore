@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Set `Options.temporary_keys` to bind a fresh in-memory key for API calls.
+  `KeyExpired` means a call was in flight at renewal and may have run.
+  A false binding reply gives `BindingFailed`. Low-level `Outcome` gains `KeyExpired`.
+
 - Set `Options.transport` to `.WebSocket` to connect with plain WebSocket.
   Low-level `Link.receive` callers now provide `std.sys.Random` for masked replies.
 - Select obfuscated TCP or MTProxy in `Options.transport`. Direct TCP remains the

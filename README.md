@@ -10,8 +10,8 @@ method of Telegram's API.
 moderate groups and follow updates across restarts. The typed API covers layer 238.
 
 The 0.1.0 release uses direct TCP and long-lived keys. The development branch
-also supports obfuscated TCP, MTProxy and plain WebSocket. Temporary keys and
-secret chats are still on the [roadmap](ROADMAP.md).
+also supports obfuscated TCP, MTProxy, plain WebSocket and temporary keys.
+Secret chats are still on the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -122,6 +122,18 @@ Set `Options.transport` to `.WebSocket` for Telegram’s binary WebSocket transp
 over port 80. The HTTP upgrade is visible on the network. The MTProto exchange
 uses the same authentication and encryption as TCP. An explicit `address` keeps
 its port. This mode supports `ws://` only. It cannot connect to a `wss://` endpoint.
+
+## Temporary keys on the development branch
+
+Set `Options.temporary_keys` to `true` when connecting, including when restoring
+an identity. The client binds a fresh key for each data centre before calling
+the API. It renews the key on use after about a day or when the server loses
+it. A failed binding stops the connection. The permanent identity still grants
+access to the account, so keep it private.
+
+If a call returns `KeyExpired`, Telegram may already have carried it out.
+Check its effect before trying again. A new session cannot deduplicate a call
+from the old one.
 
 ## Why trust it
 
