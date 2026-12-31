@@ -14,6 +14,7 @@ Each part knows only the ones below it.
 
 The protocol [never sends and never waits](../decisions/DEC-20261230-a6c20e-protocol-without-io.md).
 An `Exchange` outlives its connection and even its key.
+It retires pending calls before the client tries to replace an expired key.
 It takes what arrived and the time, and gives back packets to send and the
 moment it next has something to do. That lets a test play hours of protocol in no
 time, and lets another program bring its own network.

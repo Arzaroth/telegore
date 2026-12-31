@@ -37,8 +37,11 @@ With `Options.temporary_keys` the first API call waits for a successful binding.
 The client tries a rejected proof once more for `ENCRYPTED_MESSAGE_INVALID`,
 then surfaces the refusal so the program can decide whether to start a new sign-in.
 It never silently replaces the saved identity. The client requests a day and
-starts renewal one minute early, on the next use. Transport error 404 also
-starts renewal. The first call under the replacement key carries the introduction.
+retires the key on use in the last minute or on transport error 404. In either
+case the client records uncertain outcomes before trying to bind again. The
+next operation that needs a live session starts renewal. The dial, WebSocket
+upgrade and handshake waits share the remaining receive budget. The first
+call under the replacement key carries the introduction.
 
 An ordinary reconnect keeps the key and request ids. A [new key](../decisions/DEC-20261231-f66475-temporary-keys.md)
 keeps replies already received and calls Telegram asked to postpone. In-flight

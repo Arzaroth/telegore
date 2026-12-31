@@ -126,8 +126,8 @@ its port. This mode supports `ws://` only. It cannot connect to a `wss://` endpo
 ## Temporary keys on the development branch
 
 Set `Options.temporary_keys` to `true` when connecting, including when restoring
-an identity. The client binds a fresh key for each data centre before calling
-the API. It renews the key on use after about a day or when the server loses
+an identity. The client binds a fresh key for each account data centre before
+calling the API. Anonymous CDN connections have their own separate keys. It renews the key on use after about a day or when the server loses
 it. A failed binding stops the connection. The permanent identity still grants
 access to the account, so keep it private.
 
