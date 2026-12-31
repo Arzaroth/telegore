@@ -66,8 +66,11 @@ fn Client.broke_off(mut c: Client) -> bool {
 }
 
 fn Client.take_in(mut c: Client, updates: telegore.api.Updates) needs { std.sys.Clock } {
-    let (_, users, chats) = parts(updates)
+    let (said, users, chats) = parts(updates)
     c.remember(users, chats)
+    for update in said {
+        if update is .LoginToken { c.scanned = true }
+    }
     let now = std.sys.Clock.now()
     let writer: Option<i64> = match updates {
         .UpdateShortMessage { user_id, .. } => .Some(user_id)

@@ -215,9 +215,12 @@ priv fn read_result(request: i64, body: Vec<u8>) -> Event fails { telegore.tl.Ba
 
 priv fn Session.unwrapped(s: Session, id: i64) -> i64 { s.wrapped.get_cloned(id) ?? id }
 
+/// The server's clock, in seconds since 1970.
+pub fn Session.server_seconds(s: Session, now: std.time.Timestamp) -> i64 { now.ns / NS_PER_SECOND + s.skew_seconds }
+
 /// Server time in the high half and always rising, as message ids must be.
 priv fn Session.next_id(mut s: Session, now: std.time.Timestamp) -> i64 {
-    let seconds = now.ns / NS_PER_SECOND + s.skew_seconds
+    let seconds = s.server_seconds(now)
     let fraction = ((now.ns % NS_PER_SECOND) << 32) / NS_PER_SECOND
     let id = ((seconds << 32) | fraction) & ~3
     s.last_id = std.num.max(id, s.last_id + 4)

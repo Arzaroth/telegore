@@ -38,7 +38,7 @@ priv fn code_sent(hash: str) -> telegore.mtproto.Step {
 
 fn refused(code: i32, reason: str) -> telegore.mtproto.Step { .Refuse { code, reason: reason.clone() } }
 
-priv fn challenge(id: i64) -> telegore.mtproto.Step {
+fn challenge(id: i64) -> telegore.mtproto.Step {
     let prime = std.enc.hex_decode_vec(telegore.mtproto.PRIME) ?? []
     reply(telegore.api.account.Password {
         has_password: true

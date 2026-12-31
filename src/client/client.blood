@@ -51,6 +51,8 @@ pub linear struct Client {
     /// When the last packet came, and when the last question whether anyone is there went out.
     priv heard: u64
     priv pinged: u64 = 0
+    /// Whether a phone scanned the code of a QR sign-in.
+    priv scanned: bool = false
 }
 
 /// A call on its way. Give it to [[telegore.Client.wait]].
@@ -91,7 +93,7 @@ fn Client.connect_to(options: Options, dc: i32, testing: bool, trusted: Vec<tele
 }
 
 pub fn Client.close(move c: Client) needs { Network } {
-    let Client { link, away, trusted: _, book: _, own: _, feed: _, heard: _, pinged: _, options: _, exchange: _, identity: _ } = move c
+    let Client { link, away, trusted: _, book: _, own: _, feed: _, heard: _, pinged: _, scanned: _, options: _, exchange: _, identity: _ } = move c
     Vec.drain_with(move away) { move a => Away.close(move a) }
     telegore.net.Link.close(move link)
 }
