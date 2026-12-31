@@ -2,7 +2,7 @@ namespace telegore.net
 
 const INTERMEDIATE: u32 = 0xeeee_eeee
 const PACKET_MAX: u64 = 1 << 24
-const CONNECT_SECONDS: i64 = 10
+const CONNECT_LIMIT: u64 = 10_000_000_000
 
 @derive(Show)
 pub enum LinkError {
@@ -28,13 +28,17 @@ pub linear struct Link {
 }
 
 pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
-    let fd = dial(address)?
+    Link.open_for(address, CONNECT_LIMIT)?
+}
+
+fn Link.open_for(address: std.sys.SocketAddr, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
+    let fd = dial(address, budget)?
     Link.over(move fd)?
 }
 
-fn Link.disguised(address: std.sys.SocketAddr, secret: [u8], dc: i32, padded: bool) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+fn Link.disguised(address: std.sys.SocketAddr, secret: [u8], dc: i32, padded: bool, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
     let (hello, outgoing, incoming) = greeting(secret, dc, padded)?
-    let link = Link.start(dial(address)?, hello)?
+    let link = Link.start(dial(address, budget)?, hello)?
     link.outgoing = .Some(outgoing)
     link.incoming = .Some(incoming)
     link.padded = padded
@@ -53,11 +57,17 @@ fn greeting(secret: [u8], dc: i32, padded: bool) -> (Vec<u8>, telegore.crypto.Ct
 }
 
 pub fn Link.websocket(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+    Link.websocket_until(address, std.u64.MAX)?
+}
+
+fn Link.websocket_until(address: std.sys.SocketAddr, until: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
     let key = std.enc.base64_str(random(16)?, .Standard)
     let request = upgrade_request(address, key)
-    let link = Link.start(dial(address)?, std.bytes.of_str(request))?
+    let now = std.sys.Clock.now()
+    if now >= until { fail .Closed }
+    let link = Link.start(dial(address, until - now)?, std.bytes.of_str(request))?
     errdefer Link.close(move link)
-    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let deadline = std.num.min(until, std.sys.Clock.now() + CONNECT_LIMIT)
     let expected = expected_accept(key)
     loop {
         if !link.ready(deadline)? { fail .Closed }
@@ -74,8 +84,9 @@ pub fn Link.websocket(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, 
     move link
 }
 
-priv fn dial(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { LinkError } {
-    std.sys.Net.connect(address, .Some(std.os.Timespec { sec: CONNECT_SECONDS, nsec: 0 })) catch { cause => fail .Io { cause } }
+priv fn dial(address: std.sys.SocketAddr, budget: u64) -> std.os.Fd needs { std.sys.Net } fails { LinkError } {
+    let wait = std.num.min(budget, CONNECT_LIMIT).to_i64()
+    std.sys.Net.connect(address, .Some(std.os.Timespec { sec: wait / 1_000_000_000, nsec: wait % 1_000_000_000 })) catch { cause => fail .Io { cause } }
 }
 
 /// A link over a socket that is already connected.

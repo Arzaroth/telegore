@@ -3,13 +3,17 @@ namespace telegore.net
 const PADDED: u32 = 0xdddd_dddd
 
 pub fn Link.obfuscated(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
-    Link.disguised(address, [], 0, false)?
+    Link.disguised(address, [], 0, false, CONNECT_LIMIT)?
 }
 
 pub fn Link.proxy(address: std.sys.SocketAddr, secret: [u8], dc: i32) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+    Link.proxy_for(address, secret, dc, CONNECT_LIMIT)?
+}
+
+fn Link.proxy_for(address: std.sys.SocketAddr, secret: [u8], dc: i32, budget: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
     if dc == 0 || dc < -32_767 || dc > 32_767 { fail .InvalidProxy }
-    if secret.len() == 16 { return Link.disguised(address, secret, dc, false)? }
-    if secret.len() == 17 && secret[0] == 0xdd { return Link.disguised(address, secret[1..], dc, true)? }
+    if secret.len() == 16 { return Link.disguised(address, secret, dc, false, budget)? }
+    if secret.len() == 17 && secret[0] == 0xdd { return Link.disguised(address, secret[1..], dc, true, budget)? }
     fail .InvalidProxy
 }
 
