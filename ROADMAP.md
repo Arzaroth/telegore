@@ -81,7 +81,7 @@ yardstick for complete.
 - [x] [Service actions and in-memory gap recovery](brain/decisions/DEC-20261231-5ce8ec-secret-actions.md).
 - [x] [Re-keying for forward secrecy](brain/decisions/DEC-20261231-c715d7-secret-rekey.md).
 - [x] [Save and restore chat state and outstanding messages](brain/decisions/DEC-20261231-b3bd82-secret-state.md).
-- [ ] Encrypted attachments.
+- [x] [Encrypted attachments](brain/decisions/DEC-20261231-a45617-secret-files.md).
 
 ## Later
 

@@ -7,6 +7,11 @@ together. The type of the reply follows from the method.
 The first call of a connection carries an introduction: the API layer, the `api_id`
 and the names from `Options`.
 
+For a [secret chat attachment](secret-chats.md#encrypted-attachments),
+send the call from `chat.file` through `client.call`. Pass the result to
+`chat.confirm_file` before saving the confirmed state. This lets a later
+resend use the server’s file reference.
+
 ## Connection
 
 `Options.transport` defaults to direct TCP. With `.Obfuscated`, the same data

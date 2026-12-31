@@ -151,8 +151,11 @@ to keep key rotation working in both directions.
 a chat with a separate storage key. Persist the newest revision and update
 position together. Keep only one live owner of the chat.
 
-Use this for testing. [Encrypted attachments](ROADMAP.md) remain planned. The library cannot enforce
-disappearing messages in your app.
+[Encrypted attachments](brain/features/secret-chats.md#encrypted-attachments)
+support documents, photos, video and audio. Treat the downloaded bytes as
+untrusted. Telegram’s file format has no end-to-end content authentication.
+
+Use this for testing. Your application must enforce disappearing messages.
 
 ## Why trust it
 
