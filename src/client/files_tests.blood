@@ -1,0 +1,224 @@
+namespace telegore
+
+priv const KIB: u64 = 1024
+
+/// A client that is signed in at data centre 2, where `home` plays. Others are at `centres`.
+fn at_home(home: Vec<telegore.mtproto.Step>, centres: Vec<Centre>) -> (Client, std.sys.Thread<Vec<u32>>) needs { Stage } fails { Error, std.sys.IoError } {
+    let (port, server) = telegore.mtproto.play(home)?
+    let who = Identity { dc: 2, testing: true, key: telegore.mtproto.shared_key(), salt: 5 }
+    let options = Options { api_id: 1, testing: true, address: .Some(std.sys.SocketAddr.localhost(port)), timeout_seconds: 3, reconnects: 1, keys: telegore.mtproto.Server.keys(), centres: centres.clone(), parts_at_once: 2 }
+    let client = Client.connect(options, .Some(who)) catch {
+        e => {
+            let _ = std.sys.Thread.join(move server)
+            fail e
+        }
+    }
+    (move client, move server)
+}
+
+priv fn elsewhere_at(dc: i32, port: u16) -> Centre { Centre { dc, address: std.sys.SocketAddr.localhost(port) } }
+
+fn expect<R, C: telegore.tl.Call<R>, T: telegore.tl.Object>(method: C, value: T) -> telegore.mtproto.Step {
+    let ending = std.bytes.Bytes.new()
+    method.write(mut ending)
+    .Expect { ending: ending.into_vec(), body: telegore.tl.encode(value) }
+}
+
+/// The same without the first words of the call: the method and a random file id.
+priv fn expect_part<C: telegore.tl.Call<bool>>(method: C, kept: bool) -> telegore.mtproto.Step {
+    let call = std.bytes.Bytes.new()
+    method.write(mut call)
+    .Expect { ending: call.view_of()[12..].to_vec(), body: telegore.tl.encode(kept) }
+}
+
+priv fn small_part(at: i32, bytes: [u8]) -> telegore.mtproto.Step { expect_part(telegore.api.upload.SaveFilePart { file_id: 0, file_part: at, bytes: bytes.to_vec() }, true) }
+
+priv fn big_part(at: i32, total: i32, bytes: [u8]) -> telegore.mtproto.Step {
+    expect_part(telegore.api.upload.SaveBigFilePart { file_id: 0, file_part: at, file_total_parts: total, bytes: bytes.to_vec() }, true)
+}
+
+fn noise(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size { out.push(((i * 31 + i / 251) % 256).to_u8()) }
+    out
+}
+
+fn place(reference: [u8]) -> telegore.api.InputFileLocation {
+    .DocumentFileLocation { id: 9, access_hash: 8, file_reference: reference.to_vec(), thumb_size: "" }
+}
+
+priv fn stored(size: u64) -> RemoteFile { RemoteFile { dc: 2, size: .Some(size), location: place([1]) } }
+
+fn ask_block(location: telegore.api.InputFileLocation, offset: u64, limit: u64) -> telegore.api.upload.GetFile {
+    telegore.api.upload.GetFile { cdn_supported: true, location: location.clone(), offset: offset.to_i64(), limit: limit.to_i32() }
+}
+
+fn block(bytes: [u8]) -> telegore.api.upload.File { .File { type: .Unknown, mtime: 0, bytes: bytes.to_vec() } }
+
+test "a small file goes up in one part" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = at_home([small_part(0, b"blood")], [])?
+        defer { assert done(move client, move server) == 1 }
+        assert client.upload("a.txt", b"blood")? is .InputFile { parts, name, .. } && parts == 1 && name == "a.txt"
+    }
+}
+
+test "a stream goes up in parts, and only the last one says how many" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let all = noise(2 * PART + 7)
+        let (client, server) = at_home([big_part(0, -1, all[..PART]), big_part(1, -1, all[PART..2 * PART]), big_part(2, 3, all[2 * PART..])], [])?
+        defer { assert done(move client, move server) == 3 }
+        let up = Upload.new("stream", .None)?
+        let at: u64 = 0
+        while at < all.len() {
+            let to = std.num.min(at + 300 * KIB, all.len())
+            up.push(mut client, all[at..to])?
+            at = to
+        }
+        assert Upload.finish(move up, mut client)? is .Big { parts, .. } && parts == 3
+    }
+}
+
+test "a file over 10 MB says how many parts it has from the start" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = at_home([big_part(0, 21, Vec.filled(PART, 7u8))], [])?
+        defer { assert done(move client, move server) == 1 }
+        let up = Upload.new("big", .Some(SMALL_MAX + 1))?
+        up.push(mut client, Vec.filled(PART + 1, 7u8))?
+        assert (try Upload.finish(move up, mut client)).err() is .Some(.WrongSize { got, .. }) && got == PART + 1
+    }
+}
+
+test "an upload that Telegram does not keep, or that is empty, is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = at_home([.Answer { body: telegore.tl.encode(false) }, .Answer { body: [1, 2, 3, 4] }], [])?
+        defer { assert done(move client, move server) == 2 }
+        assert (try client.upload("a", b"x")).err() is .Some(.PartLost)
+        assert (try client.upload("a", b"x")).err() is .Some(.Unreadable { .. })
+        assert (try client.upload("a", b"")).err() is .Some(.WrongSize { .. })
+    }
+}
+
+test "a whole file comes down in blocks, several at once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let all = noise(2 * BLOCK_MAX + 10)
+        let steps: Vec<telegore.mtproto.Step> = []
+        for i in 0..3 {
+            let from = i * BLOCK_MAX
+            steps.push(expect(ask_block(place([1]), from, BLOCK_MAX), block(all[from..std.num.min(from + BLOCK_MAX, all.len())])))
+        }
+        let (client, server) = at_home(steps, [])?
+        defer { assert done(move client, move server) == 3 }
+        assert client.download(stored(all.len()))? == all
+    }
+}
+
+test "a range asks for no more than the block around it" {
+    assert block_for(0, .Some(4096)) == 4096 && block_for(8192, .Some(8193)) == 4096
+    assert block_for(5000, .Some(9000)) == 16384 && block_for(4095, .Some(4097)) == 8192
+    assert block_for(BLOCK_MAX - 1, .Some(BLOCK_MAX + 1)) == BLOCK_MAX && block_for(0, .None) == BLOCK_MAX
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let all = noise(16384)
+        let (client, server) = at_home([expect(ask_block(place([1]), 0, 16384), block(all)), expect(ask_block(place([1]), 0, 4096), block(all[..100]))], [])?
+        defer { assert done(move client, move server) == 2 }
+        let d = Download.range(stored(16384), 5000, 4000)
+        assert d.next(mut client)? == .Some(all[5000..9000].to_vec()) && d.next(mut client)?.is_none()
+        let short = Download.range(RemoteFile { dc: 2, location: place([1]) }, 50, 1000)
+        assert short.next(mut client)? == .Some(all[50..100].to_vec()) && short.next(mut client)?.is_none()
+        let beyond = Download.range(stored(16384), 20000, 10)
+        assert beyond.next(mut client)?.is_none()
+    }
+}
+
+test "a file of unknown size ends with a short block or an empty one" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let all = noise(BLOCK_MAX)
+        let (client, server) = at_home([expect(ask_block(place([1]), 0, BLOCK_MAX), block(all)), expect(ask_block(place([1]), BLOCK_MAX, BLOCK_MAX), block([]))], [])?
+        defer { assert done(move client, move server) == 2 }
+        assert client.download(RemoteFile { dc: 2, location: place([1]) })? == all
+    }
+}
+
+test "a file that ends too soon is an error" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let (client, server) = at_home([expect(ask_block(place([1]), 0, 4096), block(b"half"))], [])?
+        defer { assert done(move client, move server) == 1 }
+        let d = Download.new(stored(4000))
+        assert d.next(mut client)? == .Some(b"half".to_vec())
+        assert (try d.next(mut client)).err() is .Some(.WrongSize { got, .. }) && got == 4
+    }
+}
+
+test "a file in another data centre is fetched there, with a pass from home" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let pass = telegore.api.auth.ExportedAuthorization { id: 7, bytes: [4, 2] }
+        let come_in = expect(telegore.api.auth.ImportAuthorization { id: 7, bytes: [4, 2] }, telegore.api.auth.Authorization.Authorization { user: someone() })
+        let (port, away) = telegore.mtproto.play([come_in, expect(ask_block(place([1]), 0, 4096), block(b"far")), expect(ask_block(place([1]), 0, 4096), block(b"far"))])?
+        defer { assert std.sys.Thread.join(move away).len() == 3 }
+        let (client, server) = at_home([refused(303, "FILE_MIGRATE_4"), expect(telegore.api.auth.ExportAuthorization { dc_id: 4 }, pass)], [elsewhere_at(4, port)])?
+        defer { assert done(move client, move server) == 2 }
+        assert client.download(stored(3))? == b"far".to_vec()
+        assert client.download(RemoteFile { dc: 4, size: .Some(3), location: place([1]) })? == b"far".to_vec()
+    }
+}
+
+priv fn letter(reference: [u8], id: i64) -> telegore.api.Message {
+    let document = telegore.api.Document.Document { id, access_hash: 8, file_reference: reference.to_vec(), date: 0, mime_type: "", size: 3, dc_id: 2, attributes: [] }
+    .Message { id: 5, peer_id: .User { user_id: 7 }, date: 0, message: "", media: .Some(.Document { document: .Some(document) }) }
+}
+
+priv fn letters(all: Vec<telegore.api.Message>) -> telegore.api.messages.Messages { .Messages { messages: all.clone(), topics: [], chats: [], users: [] } }
+
+test "an expired location is renewed from the message" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let look = telegore.api.messages.GetMessages { id: [.ID { id: 5 }] }
+        let look_in = telegore.api.channels.GetMessages { channel: .InputChannel { channel_id: 3, access_hash: 4 }, id: [.ID { id: 5 }] }
+        let steps: Vec<telegore.mtproto.Step> = [
+            refused(400, "FILE_REFERENCE_EXPIRED"), expect(look, letters([letter([2], 9)])), expect(ask_block(place([2]), 0, 4096), block(b"new"))
+            refused(400, "FILE_REFERENCE_EXPIRED"), expect(look_in, letters([letter([2], 1)]))
+            refused(400, "FILE_REFERENCE_EXPIRED")
+        ]
+        let (client, server) = at_home(steps, [])?
+        defer { assert done(move client, move server) == 6 }
+        let .Some(file) = RemoteFile.of_message(letter([1], 9), .Me) else { fail Error.TimedOut }
+        assert client.download(file)? == b"new".to_vec()
+        file.origin = .Message { chat: .Channel { channel_id: 3, access_hash: 4 }, id: 5 }
+        assert (try client.download(file)).err() is .Some(.Refused { .. })
+        assert (try client.download(stored(3))).err() is .Some(.Refused { .. })
+    }
+}
+
+test "a file that keeps moving is given up" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let steps: Vec<telegore.mtproto.Step> = []
+        for _ in 0..=DETOURS { steps.push(refused(303, "FILE_MIGRATE_2")) }
+        steps.push(refused(400, "OFFSET_INVALID"))
+        let (client, server) = at_home(steps, [])?
+        defer { assert done(move client, move server) == DETOURS + 2 }
+        assert (try client.download(stored(3))).err() is .Some(.Refused { code, .. }) && code == 303
+        assert (try client.download(stored(3))).err() is .Some(.Refused { code, .. }) && code == 400
+    }
+}
+
+test "a stopped download goes on where it was" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let all = noise(2 * BLOCK_MAX)
+        let second = expect(ask_block(place([1]), BLOCK_MAX, BLOCK_MAX), block(all[BLOCK_MAX..]))
+        let (client, server) = at_home([expect(ask_block(place([1]), 0, BLOCK_MAX), block(all[..BLOCK_MAX])), second.clone(), second], [])?
+        defer { assert done(move client, move server) == 3 }
+        let d = Download.new(stored(all.len()))
+        assert d.next(mut client)? is .Some(first) && first == all[..BLOCK_MAX].to_vec()
+        d.stop(mut client)
+        assert client.exchange.unanswered() == 0
+        assert d.next(mut client)? is .Some(rest) && rest == all[BLOCK_MAX..].to_vec()
+    }
+}
+
+test "the largest size of a photo is the photo" {
+    let sizes: Vec<telegore.api.PhotoSize> = [.PhotoSize { type: "m", w: 1, h: 1, size: 10 }, .StrippedSize { type: "i", bytes: [] }, .Progressive { type: "y", w: 2, h: 2, sizes: [5, 90] }, .PhotoSize { type: "x", w: 2, h: 2, size: 50 }]
+    let photo = telegore.api.Photo.Photo { id: 1, access_hash: 2, file_reference: [3], date: 0, sizes, dc_id: 4 }
+    let message = telegore.api.Message.Message { id: 5, peer_id: .User { user_id: 7 }, date: 0, message: "", media: .Some(.Photo { photo: .Some(photo) }) }
+    assert RemoteFile.of_message(message, .Me) is .Some(file) && file.size == .Some(90) && file.dc == 4 && file.is_same(file)
+    assert RemoteFile.of_photo(.Empty { id: 1 }).is_none() && RemoteFile.of_document(.Empty { id: 1 }).is_none()
+    assert RemoteFile.of_message(.Empty { id: 1 }, .Me).is_none()
+}
