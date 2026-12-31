@@ -1,0 +1,168 @@
+namespace telegore.net
+
+const UPGRADE: str = "HTTP/1.1 101 Switching Protocols\r\nConnection: keep-alive, Upgrade\r\nUPGRADE: WebSocket\r\nSec-WebSocket-Protocol: binary\r\nSec-WebSocket-Accept: Ms8fpaZxJial1Lp0Lux69qhJRKk="
+const ACCEPT: str = "Ms8fpaZxJial1Lp0Lux69qhJRKk="
+
+priv fn reader() -> WebSocket {
+    WebSocket { input: std.bytes.Bytes.new() }
+}
+
+test "the RFC 6455 example and a split upgrade leave the first frame intact" {
+    assert expected_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let w = reader()
+    w.input.push_str("$UPGRADE\r\n\r")
+    assert !w.upgraded(ACCEPT, 0)?
+    let at = w.input.len()
+    w.input.push_bytes([10u8, 130, 0])
+    assert w.upgraded(ACCEPT, at)?
+    assert w.input.view_of() == [130u8, 0]
+}
+
+test "the upgrade must agree on the key and binary protocol without extensions" {
+    let bad = [
+        UPGRADE.replace("101", "200")
+        UPGRADE.replace("binary", "text")
+        UPGRADE.replace("Upgrade\r", "close\r")
+        UPGRADE.replace("WebSocket\r", "h2c\r")
+        UPGRADE.replace(ACCEPT, "wrong")
+        UPGRADE.replace("UPGRADE:", "UPGRADE :")
+        "$UPGRADE\r\nSec-WebSocket-Accept: $ACCEPT"
+        "$UPGRADE\r\nSec-WebSocket-Protocol: binary"
+        "$UPGRADE\r\nSec-WebSocket-Extensions: permessage-deflate"
+        "$UPGRADE\r\ninvalid"
+        "$UPGRADE\r\n: value"
+        "$UPGRADE\nHeader: value"
+    ]
+    for response in bad { assert (try check_upgrade(std.bytes.of_str(response), ACCEPT)).is_err() }
+    assert (try check_upgrade([255u8], ACCEPT)).is_err()
+    assert (try check_upgrade([0u8], ACCEPT)).is_err()
+    let w = reader()
+    w.input.push_bytes(Vec.filled(HEADER_LIMIT, 65u8))
+    assert (try w.upgraded(ACCEPT, 0)).is_err()
+}
+
+test "client masks and extended lengths follow RFC 6455" {
+    let frame = masked(2, std.bytes.of_str("Hello"), [0x37u8, 0xfa, 0x21, 0x3d])
+    assert frame.view_of() == [0x82u8, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+    for size in [125u64, 126, 65535, 65536] {
+        let wire = masked(2, Vec.filled(size, 1u8), [1u8; 4])
+        let header: u64 = if size < 126 { 2 } else if size <= 65535 { 4 } else { 10 }
+        assert wire.len() == header + 4 + size
+        let w = reader()
+        let out = std.bytes.Bytes.new()
+        w.input.push_byte(0x82)
+        w.input.push_byte(wire.view_of()[1] & 127)
+        if header > 2 {
+            assert w.step(mut out)? is .Incomplete
+            w.input.push_bytes(wire.view_of()[2..header])
+        }
+        assert w.step(mut out)? is .Data
+        assert w.remaining == size
+        assert w.step(mut out)? is .Incomplete
+        w.input.push_bytes([1u8, 2])
+        assert w.step(mut out)? is .Data
+        assert out.view_of() == [1u8, 2] && w.remaining == size - 2
+    }
+}
+
+priv fn refused(bytes: Vec<u8>) -> bool {
+    let w = reader()
+    w.input.push_bytes(bytes)
+    let out = std.bytes.Bytes.new()
+    (try w.step(mut out)).err() is .Some(.Malformed)
+}
+
+test "server frames reject masks, reserved bits, text, bad lengths and invalid close payloads" {
+    assert refused([0x82, 0x80])
+    assert refused([0xc2, 0])
+    assert refused([0x81, 0])
+    assert refused([0x80, 0])
+    assert refused([0x82, 126, 0, 125])
+    assert refused([0x82, 127, 0, 0, 0, 0, 0, 0, 255, 255])
+    assert refused([0x82, 127, 255, 255, 255, 255, 255, 255, 255, 255])
+    assert refused([9, 0])
+    assert refused([0x8b, 0])
+    assert refused([0x89, 126])
+    assert refused([0x88, 1, 0])
+    assert refused([0x88, 2, 3, 237])
+    assert refused([0x88, 3, 3, 232, 255])
+    let w = reader()
+    let out = std.bytes.Bytes.new()
+    w.input.push_bytes([2u8, 0, 0x89, 1])
+    assert w.step(mut out)? is .Data
+    assert w.step(mut out)? is .Incomplete
+    w.input.push_bytes([7u8, 0x82, 0])
+    assert w.step(mut out)? is .Ping { .. }
+    assert (try w.step(mut out)).is_err()
+}
+
+priv fn serve_web(listener: std.os.Fd, frames: bool) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    let seen = std.bytes.Bytes.new()
+    while seen.len() < 4 || seen.view_of()[seen.len() - 4..] != [13u8, 10, 13, 10] {
+        if std.sys.Net.recv(server, mut seen)? == 0 { return [] }
+    }
+    let bytes = std.enc.hex_decode_vec("379de370decc064095d931e30a267b69d13db6bde13080768c2794d50101726e6448deeb3d3d971d8f12e707237c572b4230237c999b954250f1a14bebb2fb1f") ?? []
+    let reply = std.bytes.Bytes.new()
+    reply.push_str("$UPGRADE\r\n\r\n")
+    reply.push_bytes([2u8, 3])
+    reply.push_bytes(bytes.view_of()[..3])
+    reply.push_bytes([0x89u8, 2, 104, 105, 0x8a, 0, 0x80, 30])
+    reply.push_bytes(bytes.view_of()[3..33])
+    reply.push_bytes([0x82u8, 23])
+    reply.push_bytes(bytes.view_of()[33..56])
+    reply.push_bytes([0x88u8, 2, 3, 232])
+    if frames {
+        std.sys.Net.send(server, reply)?
+    } else {
+        std.sys.Net.send(server, std.bytes.of_str("$UPGRADE\r\n\r\n"))?
+    }
+    while std.sys.Net.recv(server, mut seen)? > 0 {}
+    seen.into_vec()
+}
+
+fn web_server(frames: bool) -> (std.sys.SocketAddr, std.sys.Thread<Vec<u8>>) needs { std.sys.Net, std.sys.Threads } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(listener) catch { e => {
+        std.sys.Net.close_quiet(move listener)
+        fail e
+    } }
+    match std.sys.Thread.spawn((move listener, frames), { move args =>
+        let (socket, send_frames) = move args
+        defer std.sys.Net.close_quiet(move socket)
+        serve_web(socket, send_frames) ?? []
+    }) {
+        .Ok(thread) => (std.sys.SocketAddr.localhost(port), move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let (socket, _) = move arg
+            std.sys.Net.close_quiet(move socket)
+            fail error
+        }
+    }
+}
+
+priv fn visit_web(address: std.sys.SocketAddr) needs { Wire, std.sys.Random } fails { LinkError } {
+    let link = Link.websocket(address)?
+    defer Link.close(move link)
+    link.send([1u8, 2, 3, 4])?
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    assert link.receive(deadline)? is .Some(a) && a.view_of()[20..] == [97u8, 98, 99, 100]
+    let packet = [i.to_u8() for i in 0..24]
+    assert link.receive(deadline)? is .Some(b) && b.view_of() == packet
+    assert (try link.receive(deadline)).err() is .Some(.Closed)
+    assert (try link.send(packet)).err() is .Some(.Closed)
+}
+
+test "WebSocket fragments and ping frames carry a continuous obfuscated MTProto stream" {
+    provide { Local, std.sys.Threads.Live } {
+        let (address, thread) = web_server(true)?
+        let result = try visit_web(address)
+        let seen = std.sys.Thread.join(move thread)
+        assert result.is_ok()
+        let request = std.bytes.of_str(upgrade_request(address, "AwECAwQFBgcICQoLDA0ODw=="))
+        assert seen.view_of()[..request.len()] == request
+        assert std.enc.hex_32(std.crypto.sha256(seen.view_of()[request.len()..])) == "291ca374a1e68d7ac8e02b6a7fdf1379f8465e3c5f3183d5343375e753d33579"
+    }
+}
