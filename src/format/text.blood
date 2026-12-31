@@ -155,10 +155,14 @@ fn render<D: Dialect>(text: Text, language: D) -> str {
         let (t, c, n) = y
         if a != c {
             a.cmp(c)
-        } else if (s is .Quote { .. }) != (t is .Quote { .. }) {
-            if s is .Quote { .. } { .Less } else { .Greater }
-        } else {
+        } else if m != n {
             n.cmp(m)
+        } else if s is .Quote { .. } {
+            .Less
+        } else if t is .Quote { .. } {
+            .Greater
+        } else {
+            .Equal
         }
     }
     let out = ""

@@ -102,12 +102,14 @@ priv fn on_whole_characters(t: Text) -> Text {
 test "styles that touch, or cover the same, stay apart" {
     for html in [
         "<b>a</b><b>b</b>", "<i>a</i><i>b</i>", "<i><u>a</u></i>", "<u><i>a</i></u><i>b</i>", "<u>a</u><i>b</i>", "<tg-spoiler>a</tg-spoiler><tg-spoiler>b</tg-spoiler>", "a_<i>b</i>\\<i>c</i>"
-        "<blockquote><b>x</b></blockquote>", "<b><blockquote>x</blockquote></b>", "<blockquote expandable>a\n<tg-spoiler>b</tg-spoiler></blockquote>\nc", "<blockquote>a</blockquote>\n<blockquote expandable>b</blockquote>\n<b>c</b>", "<blockquote>a<tg-spoiler>\nb</tg-spoiler>\nc</blockquote>"
+        "<blockquote><b>x</b></blockquote>", "<blockquote>a\n</blockquote>\nb", "<blockquote>🩸</blockquote>\n", "<b><blockquote>x</blockquote></b>", "<blockquote expandable>a\n<tg-spoiler>b</tg-spoiler></blockquote>\nc", "<blockquote>a</blockquote>\n<blockquote expandable>b</blockquote>\n<b>c</b>", "<blockquote>a<tg-spoiler>\nb</tg-spoiler>\nc</blockquote>"
     ] {
         let t = from_html(html)?
         assert from_markdown(to_markdown(t))? == t
     }
 }
+
+test "a longer style around a quote stays whole in HTML" { assert to_html(from_html("<b><blockquote>x</blockquote>\ny</b>")?) == "<b><blockquote>x</blockquote>\ny</b>" }
 
 test "a quote takes whole lines, and is hidden when it ends in two bars" {
     assert from_markdown(">a\n**>b\n>c||\nd")? == from_html("<blockquote>a</blockquote>\n<blockquote expandable>b\nc</blockquote>\nd")?

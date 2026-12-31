@@ -48,6 +48,7 @@ pub fn Client.writer_of(c: Client, message: telegore.api.Message) -> Option<tele
     }
     if from_id.is_none() && out && place is .User { .. } { return .Some(.Me) }
     let writer = from_id ?? place.clone()
+    if writer is .Chat { .. } { return .None }
     if c.address(writer) is .Some(known) { return .Some(known) }
     let .Some(chat) = c.address(place) else { return .None }
     match writer {

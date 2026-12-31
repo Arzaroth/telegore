@@ -72,5 +72,5 @@ test "members are added, removed, held back and put in charge" {
 
 test "an invitation is recognised in every way it is written" {
     assert invitation_of("https://t.me/+a_B-9?x=1") == .Some("a_B-9") && invitation_of("telegram.me/joinchat/abc/") == .Some("abc") && invitation_of("tg://join?invite=abc#x") == .Some("abc")
-    assert invitation_of("t.me/+").is_none() && invitation_of("t.me/telegram").is_none() && invitation_of("https://not.me/+a").is_none() && invitation_of("https://x.org/?to=t.me/+a").is_none()
+    assert invitation_of("t.me/+").is_none() && invitation_of("t.me/telegram").is_none() && invitation_of("https://not.me/+a").is_none() && invitation_of("https://http://t.me/+a").is_none() && invitation_of("https://tg://join?invite=a").is_none() && invitation_of("https://x.org/?to=t.me/+a").is_none()
 }

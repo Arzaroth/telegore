@@ -102,15 +102,16 @@ priv fn broad(chat: telegore.api.InputPeer) -> telegore.api.InputChannel fails {
 }
 
 fn invitation_of(link: str) -> Option<str> {
-    let address = without(without(link, "https://"), "http://")
-    for start in ["t.me/+", "t.me/joinchat/", "telegram.me/+", "telegram.me/joinchat/", "tg://join?invite="] {
-        if !address.starts_with(start) { continue }
-        let rest = address[start.len()..]
-        let end: u64 = 0
-        while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '&' && rest.byte(end) != '#' { end += 1 }
-        if end > 0 { return .Some(rest[..end].clone()) }
+    let address = if link.starts_with("https://") { link[8..].clone() } else if link.starts_with("http://") { link[7..].clone() } else { link.clone() }
+    for start in ["t.me/+", "t.me/joinchat/", "telegram.me/+", "telegram.me/joinchat/"] {
+        if address.starts_with(start) { return word_in(address[start.len()..]) }
     }
-    .None
+    if link.starts_with("tg://join?invite=") { word_in(link[17..]) } else { .None }
 }
 
-priv fn without(text: str, start: str) -> str { if text.starts_with(start) { text[start.len()..].clone() } else { text.clone() } }
+/// What comes before the next part of an address.
+priv fn word_in(rest: str) -> Option<str> {
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '&' && rest.byte(end) != '#' { end += 1 }
+    if end > 0 { .Some(rest[..end].clone()) } else { .None }
+}

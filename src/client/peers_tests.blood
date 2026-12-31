@@ -73,6 +73,6 @@ test "whoever wrote a message can be answered, even when only hinted at" {
         assert client.writer_of(.Message { out: true, id: 3, peer_id: .User { user_id: 7 }, date: 0, message: "" }) == .Some(.Me)
         assert client.writer_of(.Message { id: 3, from_id: .Some(.User { user_id: 8 }), peer_id: in_club.clone(), date: 0, message: "" }) == .Some(.UserFromMessage { peer: club_box.clone(), msg_id: 3, user_id: 8 })
         assert client.writer_of(.Service { id: 3, from_id: .Some(.Channel { channel_id: 8 }), peer_id: in_club, date: 0, action: .Empty }) == .Some(.ChannelFromMessage { peer: club_box, msg_id: 3, channel_id: 8 })
-        assert client.writer_of(said(3, "", .User { user_id: 8 })).is_none() && client.writer_of(.Empty { id: 1 }).is_none()
+        assert client.writer_of(said(3, "", .User { user_id: 8 })).is_none() && client.writer_of(.Empty { id: 1 }).is_none() && client.writer_of(said(3, "", .Chat { chat_id: 5 })).is_none()
     }
 }

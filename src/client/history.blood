@@ -12,6 +12,7 @@ pub struct History {
     priv offset_date: i32
     priv offset_rate: i32 = 0
     priv offset_peer: telegore.api.InputPeer
+    priv last_place: Option<telegore.api.Peer> = .None
     priv over: bool = false
 }
 
@@ -71,11 +72,13 @@ priv fn History.turn(mut h: History, mut c: Client) needs { Network } fails { Er
     let last = all[all.len() - 1].clone()
     if h.place is .Everywhere { .. } {
         let chat: telegore.api.InputPeer = if place_of(last) is .Some(peer) { c.address(peer) ?? .Empty } else { .Empty }
-        let next = (rate ?? date_of(last) ?? 0, id_of(last), chat)
-        h.over = !more || next == (h.offset_rate, h.offset_id, h.offset_peer.clone())
-        if more && h.over { return }
-        h.offset_rate = next.0
-        h.offset_peer = next.2
+        if id_of(last) == h.offset_id && place_of(last) == h.last_place {
+            h.over = true
+            return
+        }
+        h.last_place = place_of(last)
+        h.offset_rate = rate ?? date_of(last) ?? 0
+        h.offset_peer = chat
     } else {
         if h.offset_id != 0 && id_of(last) >= h.offset_id {
             h.over = true
@@ -114,10 +117,12 @@ pub struct Conversations {
     priv offset_peer: telegore.api.InputPeer
     /// The first page has the pinned chats, in an order of their own.
     priv started: bool = false
+    /// Pages can overlap, and each chat is wanted once.
+    priv listed: Set<str>
     priv over: bool = false
 }
 
-pub fn Conversations.new() -> Conversations { Conversations { page: std.VecDeque.new(), offset_peer: .Empty } }
+pub fn Conversations.new() -> Conversations { Conversations { page: std.VecDeque.new(), offset_peer: .Empty, listed: Set.new() } }
 
 pub fn Conversations.next(mut l: Conversations, mut c: Client) -> Option<Conversation> needs { Network } fails { Error } {
     while l.page.is_empty() && !l.over { l.turn(mut c)? }
@@ -135,7 +140,7 @@ priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network 
         }
     }
     c.remember(users, chats)
-    let before = (l.offset_date, l.offset_id, l.offset_peer.clone())
+    let fresh = false
     for d in dialogs {
         let .Dialog { peer, top_message, unread_count, pinned, .. } = d else { continue }
         let .Some(chat) = c.address(peer) else { continue }
@@ -148,9 +153,11 @@ priv fn Conversations.turn(mut l: Conversations, mut c: Client) needs { Network 
             l.offset_id = top_message
             l.offset_peer = chat.clone()
         }
+        if !l.listed.insert("$peer") { continue }
+        fresh = true
         l.page.push_back(Conversation { chat, title: title_of(peer, users, chats), unread: unread_count, pinned, last })
     }
-    if !more || (l.started && before == (l.offset_date, l.offset_id, l.offset_peer.clone())) { l.over = true }
+    if !more || (l.started && !fresh) { l.over = true }
     l.started = true
 }
 

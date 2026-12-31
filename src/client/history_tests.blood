@@ -126,6 +126,6 @@ test "a list of chats that does not go on is over" {
         let (client, server) = at_home([reply(same), expect(next, same)], [])?
         defer { assert done(move client, move server) == 2 }
         let list = Conversations.new()
-        assert list.next(mut client)?.is_some() && list.next(mut client)?.is_some() && list.next(mut client)?.is_none()
+        assert list.next(mut client)?.is_some() && list.next(mut client)?.is_none()
     }
 }

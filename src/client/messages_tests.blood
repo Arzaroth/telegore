@@ -79,6 +79,7 @@ test "photos and documents go alone or as an album" {
         assert client.send_album(CLUB, [Outgoing { media: .Some(paper.clone()) }])? == [.None] && client.send_album(CLUB, [])?.is_empty()
         assert (try client.send_album(CLUB, [Outgoing { media: .Some(paper.clone()) }])).err() is .Some(.Unsupported { .. })
         assert (try client.send_album(CLUB, [Outgoing.plain("x")])).err() is .Some(.Unsupported { .. })
+        assert (try client.delete(.Empty, [1], true)).err() is .Some(.Unsupported { .. })
         assert stored_media(RemoteFile { dc: 1, location: .TakeoutFileLocation }).is_none()
     }
 }

@@ -65,7 +65,7 @@ pub fn from_markdown(source: str) -> Text fails { Malformed } {
             i += to
         }
     }
-    if b.quote() is .Some(place) { b.end_quote(place, 0)? }
+    if b.quote() is .Some(place) { b.end_quote(place, if starts { 1 } else { 0 })? }
     b.finish()?
 }
 
@@ -297,8 +297,8 @@ priv fn fitted(text: str, start: i32, stop: i32) -> Option<i32> {
     let begins = false
     for c in text.chars() {
         if at == start { begins = fresh }
-        if at == stop && fresh && stop - 1 > start { return if begins { .Some(stop - 1) } else { .None } }
-        if at == stop { return if begins && c == '\n' { .Some(stop) } else { .None } }
+        if at == stop && begins && c == '\n' { return .Some(stop) }
+        if at == stop { return if begins && fresh && stop - 1 > start { .Some(stop - 1) } else { .None } }
         at += if c >= 0x10000 { 2 } else { 1 }
         fresh = c == '\n'
     }

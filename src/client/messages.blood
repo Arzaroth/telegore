@@ -273,7 +273,8 @@ fn Client.peer_of(mut c: Client, chat: telegore.api.InputPeer) -> telegore.api.P
         .User { user_id, .. } | .UserFromMessage { user_id, .. } => .User { user_id }
         .Chat { chat_id } => .Chat { chat_id }
         .Channel { channel_id, .. } | .ChannelFromMessage { channel_id, .. } => .Channel { channel_id }
-        .Me | .Empty => .User { user_id: c.own_id()? }
+        .Me => .User { user_id: c.own_id()? }
+        .Empty => fail .Unsupported { what: "an empty address" }
     }
 }
 
