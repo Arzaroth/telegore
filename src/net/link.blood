@@ -21,19 +21,27 @@ pub linear struct Link {
 }
 
 pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
-    let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: CONNECT_SECONDS, nsec: 0 })) catch { cause => fail .Io { cause } }
+    let fd = dial(address)?
     Link.over(move fd)?
+}
+
+priv fn dial(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { LinkError } {
+    std.sys.Net.connect(address, .Some(std.os.Timespec { sec: CONNECT_SECONDS, nsec: 0 })) catch { cause => fail .Io { cause } }
 }
 
 /// A link over a socket that is already connected.
 pub fn Link.over(move fd: std.os.Fd) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(INTERMEDIATE)
+    Link.start(move fd, hello)?
+}
+
+priv fn Link.start(move fd: std.os.Fd, hello: [u8]) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
     let mine = move fd
     errdefer std.sys.Net.close_quiet(move mine)
     let poller = std.sys.Poll.open() catch { cause => fail .Io { cause } }
     errdefer { let _ = try std.sys.Poll.close(mut poller) }
     std.sys.Poll.register_fd(mut poller, mine.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { cause => fail .Io { cause } }
-    let hello = std.bytes.Bytes.new()
-    hello.push_u32_le(INTERMEDIATE)
     std.sys.Net.send(mine, hello) catch { cause => fail .Io { cause } }
     Link { fd: move mine, poller: move poller, received: std.bytes.Bytes.new() }
 }
