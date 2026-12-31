@@ -106,10 +106,10 @@ test "a failed write retires the stream before another frame can be sent" {
         let link = Link.obfuscated(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?))?
         defer Link.close(move link)
         let peer = std.sys.Net.accept(listener)?
-        std.sys.Net.close_quiet(move peer)
-        let _ = try link.receive(std.sys.Clock.now() + 1_000_000_000)
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.shutdown_write(link.fd)?
         let packet = [1u8; 24]
-        if (try link.send(packet)).is_ok() { assert (try link.send(packet)).is_err() }
+        assert (try link.send(packet)).err() is .Some(.Io { .. })
         assert (try link.send(packet)).err() is .Some(.Closed)
         assert (try link.receive(0)).err() is .Some(.Closed)
     }
