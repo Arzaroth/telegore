@@ -1,7 +1,7 @@
 # Secret chats
 
-This is an experimental interface for new MTProto 2.0 chats. Key rotation,
-restart recovery and attachment handling are still on the [roadmap](../../ROADMAP.md).
+This is an experimental interface for new MTProto 2.0 chats. Restart
+recovery and attachment handling are still on the [roadmap](../../ROADMAP.md).
 Use a test account.
 
 ## Start a chat
@@ -41,6 +41,32 @@ These and other supported envelopes
 give the authenticated inner bytes for the application to interpret using the
 [secret chat schema](https://core.telegram.org/schema/end-to-end).
 
+## Rotate the key
+
+Call `chat.next_rekey(now)` as soon as the chat opens, after each send,
+after processing each received or buffered item and on a regular timer.
+Pass monotonic seconds from the same clock, for example
+`std.sys.Clock.now() / 1_000_000_000`. Send any returned call through
+`client.call`. Retain the exact call for retries, including a commit.
+Finish sending it before preparing another message. Repeated calls
+while waiting for the peer return `None`.
+
+This drives both sides of [Telegram’s exchange](https://core.telegram.org/api/end-to-end/pfs).
+The first poll starts the age clock. After sending at least once with a
+key, the chat proposes a replacement at 100 combined outgoing and incoming
+messages or one week, whichever comes first. An aborted proposal delays
+automatic retries for 60 seconds. To start sooner, send the result of
+`chat.request_rekey()`. To cancel an outstanding proposal before accepting
+or committing, send the result of `chat.abort_rekey()`.
+
+An incoming `Rekey` reports a step the chat has already processed. Call
+`next_rekey` before delivering another packet. If `RekeyPending` interrupts
+delivery, send the pending reply and retry delivery of the same packet.
+Use the same handling for buffered items. An invalid public share or an
+incorrect acceptance fingerprint produces an abort. An oversized share
+appears as an empty share in the event. A mismatched commit
+ends the chat. The original verification bytes stay the same.
+
 ## Service actions
 
 Use `chat.service(.Read { ids: [random_id] })` to prepare a read receipt.
@@ -54,7 +80,9 @@ or deleted content, including saved calls and copies already queued for retry.
 
 When deleting outgoing text, prepare the deletion even if the original is
 still outstanding. A deletion or history flush removes the corresponding
-text packets from the replay cache. On a subsequent request for one of
+text packets from the replay cache. The chat prepares an encrypted
+replacement deletion alongside each outgoing text so replay still works
+after the old key is erased. On a subsequent request for one of
 these positions, the chat sends a deletion using the original id and
 counters. Keep the new deletion call too, in case the peer got the original.
 
@@ -67,8 +95,9 @@ For every received packet, including a `Gap`, follow these steps.
    Keep that exact call until it succeeds. This works even if both peers
    detect gaps. An incoming `Resend` event is informational. The chat
    has already scheduled the requested calls.
-2. Process the received item, if any. Then call `chat.next_buffered()`
-   until it gives `None`, processing each item in order.
+2. Process the received item, if any, and service `chat.next_rekey(now)`.
+   Then call `chat.next_buffered()` until it gives `None`, processing
+   each item and servicing rotation before taking the next one.
 3. Call `chat.request_missing()`. Send and retain the returned service
    call, if any, using the same retry rules. It requests a missing range
    only once. A duplicate or another packet beyond the same hole does
@@ -98,6 +127,8 @@ this state.
 - [Agreement](../../src/secret/agreement.blood)
 - [Service actions](../../src/secret/actions.blood)
 - [Gap recovery](../../src/secret/recovery.blood)
+- [Key rotation](../../src/secret/rekey.blood)
+- [Key transitions](../../src/secret/transition.blood)
 - [Message order](../../src/secret/messages.blood)
 - [Optional fields](../../src/secret/fields.blood)
 - [Packet protection](../../src/secret/packet.blood)

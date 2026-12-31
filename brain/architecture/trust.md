@@ -25,6 +25,13 @@ their own key. Telegram carries the public shares. Both people must compare
 the verification bytes independently to detect substitution. The message key
 covers all padding. The recipient checks it before decoding any inner field.
 
+[Key rotation](../decisions/DEC-20261231-c715d7-secret-rekey.md) reuses the
+validated group and generates new shares. Only an authenticated packet
+can activate a candidate key. The previous key can cover a gap until the
+switch is confirmed in order. The chat wipes retired key storage and
+keeps the original verification bytes. A prepared deletion in the replay
+cache carries ciphertext, so the chat can resend it after key retirement.
+
 ## The server
 
 - Its public key is one of [those Telegram publishes](../../src/crypto/rsa.blood),
