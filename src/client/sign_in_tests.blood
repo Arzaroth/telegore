@@ -24,7 +24,7 @@ fn someone() -> telegore.api.User { .Empty { id: 7 } }
 
 fn reply<T: telegore.tl.Object>(value: T) -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(value) } }
 
-priv fn welcome() -> telegore.mtproto.Step { reply(telegore.api.auth.Authorization.Authorization { user: someone() }) }
+fn welcome() -> telegore.mtproto.Step { reply(telegore.api.auth.Authorization.Authorization { user: someone() }) }
 
 priv fn code_sent(hash: str) -> telegore.mtproto.Step {
     reply(telegore.api.auth.SentCode.SentCode { type: .App { length: 5 }, phone_code_hash: hash.clone(), next_type: .Some(.Sms), timeout: .Some(60) })

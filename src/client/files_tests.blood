@@ -162,6 +162,17 @@ test "a file in another data centre is fetched there, with a pass from home" {
     }
 }
 
+test "any method can be called in another data centre" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let near = telegore.api.NearestDc { country: "FR", this_dc: 4, nearest_dc: 4 }
+        let (port, away) = telegore.mtproto.play([welcome(), reply(near)])?
+        defer { assert std.sys.Thread.join(move away).len() == 2 }
+        let (client, server) = at_home([reply(near), reply(telegore.api.auth.ExportedAuthorization { id: 7, bytes: [4] })], [elsewhere_at(4, port)])?
+        defer { assert done(move client, move server) == 2 }
+        assert client.call_in(2, telegore.api.help.GetNearestDc {})? == near && client.call_in(4, telegore.api.help.GetNearestDc {})? == near
+    }
+}
+
 priv fn letter(reference: [u8], id: i64) -> telegore.api.Message {
     let document = telegore.api.Document.Document { id, access_hash: 8, file_reference: reference.to_vec(), date: 0, mime_type: "", size: 3, dc_id: 2, attributes: [] }
     .Message { id: 5, peer_id: .User { user_id: 7 }, date: 0, message: "", media: .Some(.Document { document: .Some(document) }) }
