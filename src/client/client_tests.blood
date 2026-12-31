@@ -85,7 +85,7 @@ test "a packet or reply that makes no sense is an error" {
 test "what is said while a call waits is confirmed before the reply" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
         let update = telegore.tl.encode(telegore.api.Updates.TooLong)
-        let (got, _) = once([.Tell { update }])?
+        let (got, _) = once([.Tell { update: update.clone(), body: update }])?
         assert got.err() is .Some(.Unreadable { .. })
     }
 }
@@ -109,34 +109,6 @@ test "a server that stays away is given up on" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
         let (got, _) = once([.HangUp])?
         assert got.err() is .Some(.Link { .. })
-    }
-}
-
-priv fn hear(port: u16) -> (Option<telegore.api.Updates>, Option<telegore.api.Updates>) needs { Network } fails { Error } {
-    let client = Client.connect(options(port), .Some(known()))?
-    defer Client.close(move client)
-    let first = client.start(telegore.api.help.GetNearestDc {})?
-    let told = client.next_update(1)?
-    let nothing = client.next_update(0)?
-    let _ = first
-    (told, nothing)
-}
-
-test "what Telegram says unasked is handed over" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
-        let (port, server) = telegore.mtproto.play([.Tell { update: telegore.tl.encode(telegore.api.Updates.TooLong) }])?
-        let got = try { hear(port)? }
-        let _ = std.sys.Thread.join(move server)
-        assert got is .Ok((.Some(.TooLong), .None))
-    }
-}
-
-test "an update that makes no sense is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
-        let (port, server) = telegore.mtproto.play([.Tell { update: [9, 9, 9, 9] }])?
-        let got = try { hear(port)? }
-        let _ = std.sys.Thread.join(move server)
-        assert got.err() is .Some(.Unreadable { .. })
     }
 }
 

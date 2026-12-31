@@ -68,7 +68,11 @@ pub fn Client.clear(mut c: Client, chat: telegore.api.InputPeer, for_everyone: b
         let _ = c.call(telegore.api.channels.DeleteHistory { for_everyone, channel, max_id: 0 })?
         return
     }
-    while c.call(telegore.api.messages.DeleteHistory { just_clear: true, revoke: for_everyone, peer: chat.clone(), max_id: 0 })?.offset > 0 {}
+    loop {
+        let done = c.call(telegore.api.messages.DeleteHistory { just_clear: true, revoke: for_everyone, peer: chat.clone(), max_id: 0 })?
+        c.passed(chat, done.pts, done.pts_count, .None)
+        if done.offset <= 0 { return }
+    }
 }
 
 priv fn Client.take_out(mut c: Client, chat: telegore.api.InputPeer, user_id: telegore.api.InputUser) needs { Network } fails { Error } {

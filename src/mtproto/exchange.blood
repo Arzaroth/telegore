@@ -23,6 +23,7 @@ pub struct Exchange {
     priv outcomes: std.BTreeMap<u64, Outcome>
     priv packets: std.VecDeque<std.bytes.Bytes>
     priv updates: std.VecDeque<Vec<u8>>
+    priv interrupted: bool = false
 }
 
 priv struct Call {
@@ -65,6 +66,12 @@ pub fn Exchange.outgoing(mut x: Exchange) -> Option<std.bytes.Bytes> { x.packets
 /// Something the server said unasked, still serialized.
 pub fn Exchange.update(mut x: Exchange) -> Option<Vec<u8>> { x.updates.pop_front() }
 
+/// Whether something said unasked may have been lost since the last time this was asked.
+pub fn Exchange.was_interrupted(mut x: Exchange) -> bool { std.mem.replace(mut x.interrupted, false) }
+
+/// Queues a question that any server answers at once.
+pub fn Exchange.ping(mut x: Exchange, now: std.time.Timestamp) needs { std.sys.Random } fails { std.os.Errno } { x.packets.push_back(x.session.ping(now)?) }
+
 /// How many calls have no outcome yet.
 pub fn Exchange.unanswered(x: Exchange) -> u64 { x.sent.len() + x.postponed.len() }
 
@@ -87,6 +94,7 @@ pub fn Exchange.forget_all(mut x: Exchange) {
 pub fn Exchange.reconnected(mut x: Exchange) needs { std.sys.Random } fails { std.os.Errno } {
     x.packets.clear()
     x.introduced = false
+    x.interrupted = true
     for (message, c) in x.sent.entries_cloned() { x.packets.push_back(x.session.repeat(message, c.sequence, x.whole(c))?) }
 }
 
@@ -147,7 +155,8 @@ pub fn Exchange.receive(mut x: Exchange, now: std.time.Timestamp, packet: [u8]) 
             }
             .Rejected { code, .. } => fail .Rejected { code }
             .Update { body } => x.updates.push_back(body.clone())
-            .Renewed | .Pong { .. } => {}
+            .Renewed => x.interrupted = true
+            .Pong { .. } => {}
         }
     }
     if x.session.owed() >= ACKNOWLEDGE_AT { x.settle(now) catch { _ => fail .NoRandomness } }

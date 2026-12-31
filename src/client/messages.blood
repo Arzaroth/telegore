@@ -60,9 +60,11 @@ pub fn Client.send(mut c: Client, chat: telegore.api.InputPeer, what: Outgoing) 
         .Some(media) => c.call(telegore.api.messages.SendMedia { silent: what.silent, peer: chat.clone(), reply_to, media: media.clone(), message: what.text.clone(), random_id, reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
         .None => c.call(telegore.api.messages.SendMessage { no_webpage: what.no_preview, silent: what.silent, peer: chat.clone(), reply_to, message: what.text.clone(), random_id, reply_markup: what.buttons.clone(), entities, schedule_date: what.at })?
     }
-    if updates is .UpdateShortSentMessage { id, date, media, entities: found, out, ttl_period, .. } {
+    if updates is .UpdateShortSentMessage { id, date, media, entities: found, out, ttl_period, pts, pts_count } {
         let answered: Option<telegore.api.MessageReplyHeader> = if what.reply_to.is_some() { .Some(.MessageReplyHeader { reply_to_msg_id: what.reply_to }) } else { .None }
-        return .Message { out, silent: what.silent, id, peer_id, reply_to: answered, date, message: what.text.clone(), media: media.clone(), reply_markup: what.buttons.clone(), entities: found.clone(), ttl_period }
+        let message = telegore.api.Message.Message { out, silent: what.silent, id, peer_id, reply_to: answered, date, message: what.text.clone(), media: media.clone(), reply_markup: what.buttons.clone(), entities: found.clone(), ttl_period }
+        c.passed(chat, pts, pts_count, .Some(.NewMessage { message: message.clone(), pts, pts_count }))
+        return message
     }
     c.sent(updates, peer_id, [random_id])[0].clone() ?? { fail .Unsupported { what: "an answer without the message" } }
 }
@@ -107,12 +109,15 @@ pub fn Client.edit(mut c: Client, chat: telegore.api.InputPeer, id: i32, what: O
 pub fn Client.delete(mut c: Client, chat: telegore.api.InputPeer, ids: Vec<i32>, for_everyone: bool) needs { Network } fails { Error } {
     for some in in_pages(ids) {
         if channel_of(chat) is .Some(channel) {
-            let _ = c.call(telegore.api.channels.DeleteMessages { channel, id: some.clone() })?
+            let done = c.call(telegore.api.channels.DeleteMessages { channel, id: some.clone() })?
+            c.passed(chat, done.pts, done.pts_count, .None)
             continue
         }
         let here: Vec<i32> = []
         for m in c.messages(chat, some)? { here.push(id_of(m)) }
-        if !here.is_empty() { let _ = c.call(telegore.api.messages.DeleteMessages { revoke: for_everyone, id: here })? }
+        if here.is_empty() { continue }
+        let done = c.call(telegore.api.messages.DeleteMessages { revoke: for_everyone, id: here })?
+        c.passed(chat, done.pts, done.pts_count, .None)
     }
 }
 
@@ -135,7 +140,11 @@ pub fn Client.unpin(mut c: Client, chat: telegore.api.InputPeer, id: i32) needs 
 }
 
 pub fn Client.unpin_all(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
-    while c.call(telegore.api.messages.UnpinAllMessages { peer: chat.clone() })?.offset > 0 {}
+    loop {
+        let done = c.call(telegore.api.messages.UnpinAllMessages { peer: chat.clone() })?
+        c.passed(chat, done.pts, done.pts_count, .None)
+        if done.offset <= 0 { return }
+    }
 }
 
 /// Marks everything up to a message as read.
@@ -143,7 +152,8 @@ pub fn Client.mark_read(mut c: Client, chat: telegore.api.InputPeer, up_to: i32)
     if channel_of(chat) is .Some(channel) {
         let _ = c.call(telegore.api.channels.ReadHistory { channel, max_id: up_to })?
     } else {
-        let _ = c.call(telegore.api.messages.ReadHistory { peer: chat.clone(), max_id: up_to })?
+        let done = c.call(telegore.api.messages.ReadHistory { peer: chat.clone(), max_id: up_to })?
+        c.passed(chat, done.pts, done.pts_count, .None)
     }
 }
 

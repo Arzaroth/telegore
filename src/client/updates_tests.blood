@@ -1,0 +1,132 @@
+namespace telegore
+
+priv fn push<T: telegore.tl.Object>(updates: telegore.api.Updates, body: T) -> telegore.mtproto.Step { .Tell { update: telegore.tl.encode(updates), body: telegore.tl.encode(body) } }
+
+priv fn ask_since(pts: i32) -> telegore.api.updates.GetDifference { telegore.api.updates.GetDifference { pts, date: 200, qts: 5 } }
+
+priv fn ask_club(pts: i32) -> telegore.api.updates.GetChannelDifference { telegore.api.updates.GetChannelDifference { channel: CLUB_CHANNEL, filter: .Empty, pts, limit: PAGE } }
+
+priv fn nothing_new() -> telegore.api.updates.Difference { .Empty { date: 200, seq: 1 } }
+
+priv fn heard(mut c: Client, seconds: u64) -> Option<i32> needs { Network } fails { Error } { if c.next(seconds)? is .Some(u) { .Some(number_of(u)) } else { .None } }
+
+test "a program hears what happens, and what its own calls did" {
+    provide { Staged } {
+        let steps = [
+            push(boxed([came(11)], 0), state(10, 1))
+            reply(boxed([.MessageID { id: 12, random_id: 2 }, came(12)], 0))
+            reply(telegore.api.Updates.UpdateShortSentMessage { out: true, id: 13, pts: 13, pts_count: 1, date: 0 })
+            reply(letters([said(12, "", .User { user_id: 7 })])), reply(telegore.api.messages.AffectedMessages { pts: 14, pts_count: 1 })
+            push(boxed([came(15)], 0), telegore.api.messages.InvitedUsers { updates: boxed([came_in_club(3)], 0), missing_invitees: [] })
+            reply(telegore.api.messages.ChatInviteJoinResult.Ok { updates: boxed([came_in_club(4)], 0) })
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == steps.len() }
+        assert heard(mut client, 5)? == .Some(11) && client.place().pts == 11
+        assert id_of(client.send(ANNA, Outgoing.plain("a"))?) == 12 && id_of(client.send(ANNA, Outgoing.plain("b"))?) == 13
+        client.delete(ANNA, [12], true)?
+        assert client.invite(CLUB, ANNA)?
+        client.join(CLUB)?
+        assert heard(mut client, 5)? == .Some(12) && heard(mut client, 5)? == .Some(13)
+        let rest = [heard(mut client, 5)?, heard(mut client, 5)?, heard(mut client, 5)?]
+        assert rest.to_vec().contains(.Some(15)) && rest.to_vec().contains(.Some(3)) && rest.to_vec().contains(.Some(4))
+        assert heard(mut client, 0)?.is_none() && client.place().pts == 15 && client.place().channels.get_cloned(9) == .Some(4)
+    }
+}
+
+test "a program goes on where it was, and hears what it missed" {
+    provide { Staged } {
+        let missed = telegore.api.updates.Difference.Slice { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [.ChannelTooLong { channel_id: 9 }], chats: [club()], users: [anna()], intermediate_state: state(11, 1) }
+        let last = telegore.api.updates.Difference.Difference { new_messages: [], new_encrypted_messages: [], other_updates: [], chats: [], users: [anna()], state: state(12, 1) }
+        let of_club = telegore.api.updates.ChannelDifference.ChannelDifference { final: true, pts: 41, new_messages: [said(41, "", .Channel { channel_id: 9 })], other_updates: [], chats: [club()], users: [] }
+        let steps = [expect(ask_since(10), missed), expect(ask_since(11), last), expect(ask_club(40), of_club)]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 3 }
+        let place = start()
+        place.date = 200
+        place.channels.insert(9, 40)
+        client.follow(.Some(place))?
+        assert heard(mut client, 5)? == .Some(11) && client.address(.User { user_id: 7 }) == .Some(ANNA)
+        assert heard(mut client, 5)? == .Some(41) && client.place().pts == 12 && client.place().channels.get_cloned(9) == .Some(41)
+    }
+}
+
+test "what cannot be asked now is asked later, and what is gone is let go" {
+    provide { Staged } {
+        let place = start()
+        place.date = 200
+        place.channels.insert(9, 40)
+        place.channels.insert(8, 1)
+        let steps = [
+            push(boxed([.ChannelTooLong { channel_id: 9 }, .ChannelTooLong { channel_id: 8 }], 0), telegore.api.updates.Difference.TooLong { pts: 20 })
+            refused(500, "PERSISTENT_TIMESTAMP_OUTDATED"), refused(500, "PERSISTENT_TIMESTAMP_OUTDATED")
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == steps.len() }
+        client.follow(.Some(place))?
+        assert (try client.next(1)).err() is .Some(.Missed)
+        assert client.next(0)?.is_none() && client.feed.ripe(std.sys.Clock.now()).is_none() && client.feed.ripe(std.sys.Clock.now() + RETRY_NS).is_some()
+    }
+}
+
+test "a channel that is closed to us is forgotten" {
+    provide { Staged } {
+        let steps = [reply(state(10, 1)), refused(400, "CHANNEL_PRIVATE"), refused(401, "AUTH_KEY_UNREGISTERED"), refused(401, "AUTH_KEY_UNREGISTERED")]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 4 }
+        client.follow(.None)?
+        client.take_in(boxed([came_in_club(5)], 0))
+        client.take_in(boxed([.ChannelTooLong { channel_id: 9 }], 0))
+        assert heard(mut client, 0)? == .Some(5) && heard(mut client, 0)?.is_none() && client.place().channels.is_empty()
+        client.take_in(boxed([came_in_club(5)], 0))
+        client.take_in(boxed([.ChannelTooLong { channel_id: 9 }], 0))
+        assert heard(mut client, 0)? == .Some(5) && (try client.next(0)).err() is .Some(.Refused { .. })
+        client.feed = Feed.from(start())
+        client.feed.following = true
+        client.feed.hurry(ASK, 0)
+        assert (try client.next(0)).err() is .Some(.Refused { code, .. }) && code == 401
+    }
+}
+
+test "a message from someone unknown is asked for, to learn who it is" {
+    provide { Staged } {
+        let whole = telegore.api.updates.Difference.Difference { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [anna()], state: state(11, 1) }
+        let steps = [push(telegore.api.Updates.UpdateShortMessage { id: 11, user_id: 7, message: "", pts: 11, pts_count: 1, date: 0 }, state(10, 1)), expect(ask_since(10), whole)]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 2 }
+        assert heard(mut client, 5)? == .Some(11) && client.address(.User { user_id: 7 }) == .Some(ANNA)
+        client.take_in(.UpdateShortChatMessage { id: 12, from_id: 7, chat_id: 5, message: "", pts: 12, pts_count: 1, date: 0 })
+        assert heard(mut client, 0)? == .Some(12)
+    }
+}
+
+test "after a broken connection the program hears what it missed" {
+    provide { Staged } {
+        let whole = telegore.api.updates.Difference.Difference { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [anna()], state: state(11, 1) }
+        let steps = [reply(state(10, 1)), .HangUp, reply(true), expect(ask_since(10), whole)]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 4 }
+        client.follow(.None)?
+        client.show_typing(ANNA)?
+        assert heard(mut client, 5)? == .Some(11)
+    }
+}
+
+test "a silent connection is asked, then replaced" {
+    provide { Staged } {
+        let steps = [reply(state(10, 1)), .Lose, expect(ask_since(10), nothing_new())]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 3 }
+        client.options.quiet_seconds = 1
+        client.follow(.None)?
+        assert client.next(3)?.is_none()
+    }
+}
+
+test "words that make no sense are an error" {
+    provide { Staged } {
+        let (client, server) = at_home([.Tell { update: [9, 9, 9, 9], body: telegore.tl.encode(state(10, 1)) }], [])?
+        defer { assert done(move client, move server) == 1 }
+        assert (try client.next(1)).err() is .Some(.Unreadable { .. })
+    }
+}
