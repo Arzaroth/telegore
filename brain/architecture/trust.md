@@ -8,8 +8,11 @@ sockets. What it adds is small enough to read.
 
 AES and the 2048-bit arithmetic [take the same time whatever the secret](../decisions/DEC-20261230-c94f17-constant-time.md).
 AES works on bit planes instead of tables, and a power reads its whole table at
-every step. The compiler could still undo this in theory. Nobody has measured
-the timing yet.
+every step. The compiler can undo this, and once did: it turned a careful choice
+between two numbers into a jump. So the timing is
+[measured in the built program](../decisions/DEC-20261231-b6d904-measure-the-build.md)
+with `mise run timing`, which finds no difference any more. That is no proof that there
+is none.
 
 ## The server
 
@@ -37,6 +40,7 @@ the API is tested with come from the schema, not from the code under test.
 
 - [src/crypto/aes.blood](../../src/crypto/aes.blood)
 - [src/crypto/bignum.blood](../../src/crypto/bignum.blood)
+- [bench/timing.blood](../../bench/timing.blood)
 - [src/client/password.blood](../../src/client/password.blood)
 - [src/mtproto/handshake.blood](../../src/mtproto/handshake.blood)
 - [src/mtproto/message.blood](../../src/mtproto/message.blood)
