@@ -129,12 +129,13 @@ test "after a broken connection the program hears what it missed" {
 
 test "a silent connection is asked, then replaced" {
     provide { Staged } {
-        let steps = [reply(state(10, 1)), .Lose, expect(ask_since(10), nothing_new())]
+        let recovered = telegore.api.updates.Difference.Difference { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [], chats: [], users: [anna()], state: state(11, 1) }
+        let steps = [reply(state(10, 1)), .Lose, expect(ask_since(10), recovered)]
         let (client, server) = at_home(steps.to_vec(), [])?
         defer { assert done(move client, move server) == 3 }
         client.options.quiet_seconds = 1
         client.follow(.None)?
-        assert client.next(3)?.is_none()
+        assert heard(mut client, 12)? == .Some(11)
     }
 }
 

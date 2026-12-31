@@ -12,6 +12,10 @@ loop {
 What the client does itself comes along too, such as a message it sends. Its own
 deletions and read marks are only counted.
 
+Call `client.follow(.None)` before initiating a [secret chat](secret-chats.md)
+on a new stream, so an immediate confirmation is kept. After a silent connection
+is replaced, the client asks for missing updates.
+
 ## Order
 
 Telegram counts what happens in [lanes](../glossary.md): one for people and small

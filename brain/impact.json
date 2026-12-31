@@ -1,6 +1,7 @@
 {
   "brain/architecture/shape.md": ["package.blood", "src/net/*.blood", "src/mtproto/exchange.blood"],
   "brain/architecture/trust.md": ["src/crypto/*.blood", "src/mtproto/handshake.blood", "src/mtproto/binding.blood", "src/mtproto/message.blood", "src/mtproto/session.blood"],
+  "brain/features/secret-chats.md": ["src/secret/*.blood", "src/client/secret.blood", "src/client/secret_tests.blood"],
   "brain/features/calls.md": ["src/client/*.blood", "src/mtproto/exchange.blood"],
   "brain/features/sign-in.md": ["src/client/sign_in.blood", "src/client/qr.blood", "src/client/password.blood", "src/client/identity.blood"],
   "brain/features/files.md": ["src/client/upload.blood", "src/client/download.blood", "src/client/file.blood", "src/client/away.blood"],

@@ -114,6 +114,7 @@ test "a server that stays away is given up on" {
 
 priv fn meet(port: u16) -> (Identity, i32) needs { Network } fails { Error } {
     let mine = options(port)
+    mine.timeout_seconds = 5
     mine.keys = telegore.mtproto.Server.keys()
     let client = Client.connect(mine, .None)?
     defer Client.close(move client)

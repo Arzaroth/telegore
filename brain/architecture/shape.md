@@ -5,6 +5,7 @@ Each part knows only the ones below it.
 | Part | Does | Touches the outside |
 | --- | --- | --- |
 | `src/client/` | connects, calls, waits, reconnects, moves files, sends and reads messages, follows updates | yes |
+| `src/secret/` | agrees on peer keys and orders encrypted messages | only asks for random bytes |
 | `src/format/` | turns Markdown and HTML into Telegram's text and back | no |
 | `src/net/` | frames TCP and WebSocket traffic and handles obfuscation and MTProxy | yes |
 | `src/mtproto/` | agrees on keys, binds temporary ones, seals packets, tracks unanswered calls | only asks for random bytes |

@@ -11,7 +11,7 @@ moderate groups and follow updates across restarts. The typed API covers layer 2
 
 The 0.1.0 release uses direct TCP and long-lived keys. The development branch
 also supports obfuscated TCP, MTProxy, plain WebSocket and temporary keys.
-Secret chats are still on the [roadmap](ROADMAP.md).
+The first [secret chat operations](brain/features/secret-chats.md) are experimental.
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -134,6 +134,17 @@ access to the account, so keep it private.
 If a call returns `KeyExpired`, Telegram may already have carried it out.
 Check its effect before trying again. A new session cannot deduplicate a call
 from the old one.
+
+## Secret chats on the development branch
+
+The client can request or accept a chat and exchange encrypted text with a
+modern peer. Have both people compare `Chat.verification()` over a separate
+trusted channel before sending anything sensitive. The short fingerprint sent
+through Telegram only checks for mistakes.
+
+Use this for testing. [The remaining work](ROADMAP.md) includes key rotation,
+recovery after a restart and encrypted attachments. The library cannot enforce
+disappearing messages in your app.
 
 ## Why trust it
 

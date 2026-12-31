@@ -20,6 +20,11 @@ covers the temporary session, both keys’ ids, a nonce and the expiry. The encl
 MTProto 2.0 request uses the temporary key and the same message id. The identity
 retains the permanent salt. No temporary key enters the saved identity.
 
+For a [secret chat](../features/secret-chats.md) the two devices agree on
+their own key. Telegram carries the public shares. Both people must compare
+the verification bytes independently to detect substitution. The message key
+covers all padding. The recipient checks it before decoding any inner field.
+
 ## The server
 
 - Its public key is one of [those Telegram publishes](../../src/crypto/rsa.blood),

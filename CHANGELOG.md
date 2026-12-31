@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Experimental secret chats can request, accept and verify a peer, prepare
+  encrypted text and layer announcements, and receive ordered messages.
+  `Error.Secret` reports protocol problems. Key rotation is still pending.
+
 - Set `Options.temporary_keys` to bind a fresh in-memory key for API calls.
   `KeyExpired` means a call was in flight at renewal and may have run.
   A false binding reply gives `BindingFailed`. Low-level `Outcome` gains `KeyExpired`.
