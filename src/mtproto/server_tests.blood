@@ -260,7 +260,7 @@ pub struct Script {
 
 /// Listens, then serves on a thread. Returns the port and the thread, which ends with what each
 /// call began with.
-pub fn play(steps: Vec<Step>) -> (u16, std.sys.Thread<Vec<u32>>) needs { std.sys.Net, std.sys.Threads } fails { std.sys.IoError } {
+pub fn play(steps: Vec<Step>) -> (u16, std.sys.Thread<Vec<u32>>) needs { std.sys.Net, std.sys.Poll, std.sys.Threads } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(listener) catch { e => { std.sys.Net.close_quiet(move listener)
         fail e } }
@@ -275,7 +275,7 @@ pub fn play(steps: Vec<Step>) -> (u16, std.sys.Thread<Vec<u32>>) needs { std.sys
     }
 }
 
-priv fn run_script(move s: Script) -> Vec<u32> needs { std.sys.Net } {
+priv fn run_script(move s: Script) -> Vec<u32> needs { std.sys.Net, std.sys.Poll } {
     let Script { listener, steps } = move s
     let host = Host { steps, server: Server.new(), peer: Peer { key: shared_key(), session: 0, next: (1_700_000_100 << 32) | 1 } }
     while host.at < host.steps.len() {
@@ -300,7 +300,12 @@ pub struct Host {
 }
 
 /// One connection, until a step hangs up or the client does.
-pub fn Host.serve(mut h: Host, listener: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError, PacketError, telegore.tl.Bad, NotFound } {
+pub fn Host.serve(mut h: Host, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, PacketError, telegore.tl.Bad, NotFound } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut ready, .Some(15_000_000_000))? == 0 { fail NotFound {} }
     let fd = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move fd)
     let got = std.bytes.Bytes.new()
