@@ -69,6 +69,7 @@ priv fn Client.visit_cdn(mut c: Client, dc: i32) -> u64 needs { Network } fails 
     let options = c.elsewhere(dc)
     let keys: Vec<telegore.crypto.RsaKey> = []
     options.centres = []
+    options.temporary_keys = false
     options.device = "n/a"
     options.system = "n/a"
     for key in c.call(telegore.api.help.GetCdnConfig {})?.public_keys {
