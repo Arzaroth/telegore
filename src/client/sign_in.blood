@@ -41,16 +41,12 @@ pub fn Client.sign_in(mut c: Client, code: PendingCode, typed: str) -> SignedIn 
     let method = telegore.api.auth.SignIn { phone_number: code.phone.clone(), phone_code_hash: code.hash.clone(), phone_code: .Some(typed.clone()) }
     let reply = c.call_at_home(method) catch {
         Error.Refused { code, reason } => {
-            if reason == "SESSION_PASSWORD_NEEDED" { return .PasswordNeeded { hint: c.call(telegore.api.account.GetPassword {})?.hint } }
             if reason == "PHONE_NUMBER_UNOCCUPIED" { return .NoAccount }
-            fail .Refused { code, reason }
+            return c.password_needed(code, reason)?
         }
         e => fail e
     }
-    match reply {
-        .Authorization { user, .. } => .Done { user: user.clone() }
-        .SignUpRequired { .. } => .NoAccount
-    }
+    signed(reply)
 }
 
 /// The last step for an account with a password, which never leaves this machine. A wrong one is
@@ -101,8 +97,21 @@ priv fn Client.try_password(mut c: Client, secret: str) -> telegore.api.User nee
     owner(c.call(telegore.api.auth.CheckPassword { password })?)?
 }
 
+/// Asks for the hint if the refusal means that only the password is missing.
+fn Client.password_needed(mut c: Client, code: i32, reason: str) -> SignedIn needs { Network } fails { Error } {
+    if reason != "SESSION_PASSWORD_NEEDED" { fail .Refused { code, reason: reason.clone() } }
+    .PasswordNeeded { hint: c.call(telegore.api.account.GetPassword {})?.hint }
+}
+
+fn signed(reply: telegore.api.auth.Authorization) -> SignedIn {
+    match reply {
+        .Authorization { user, .. } => .Done { user: user.clone() }
+        .SignUpRequired { .. } => .NoAccount
+    }
+}
+
 /// Calls a method and, when the account lives in another data centre, goes there to ask again.
-priv fn Client.call_at_home<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> R from {} needs { Network } fails { Error } {
+fn Client.call_at_home<R, C: telegore.tl.Call<R>>(mut c: Client, method: C) -> R from {} needs { Network } fails { Error } {
     for _ in 1..MOVES {
         return c.call(method) catch {
             Error.Refused { code, reason } => {
