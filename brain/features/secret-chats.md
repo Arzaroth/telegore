@@ -30,8 +30,10 @@ the lifetime on messages it displays and stores. Send one call at a time,
 keeping the exact call for retries.
 
 Pass the message in a `NewEncryptedMessage` update to `chat.receive(message)`.
-A duplicate gives `None`. A text gives its authenticated random id, lifetime and
-text. A layer announcement reports the peer's layer. Other supported envelopes
+A duplicate gives `None`. Plain text gives its authenticated random id, lifetime and
+text. A layer announcement reports the peer's layer. Flagged messages, including
+silent messages and those that suppress previews, keep their flags in `Other`.
+These and other supported envelopes
 give the authenticated inner bytes for the application to interpret using the
 [secret chat schema](https://core.telegram.org/schema/end-to-end).
 
