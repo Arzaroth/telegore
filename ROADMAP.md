@@ -42,12 +42,16 @@ yardstick for complete.
 
 ## 3 - Messages
 
-- [ ] Find people, groups and channels by name and remember how to address them.
-- [ ] Send, edit, delete, forward, reply and pin.
-- [ ] Bold, links and the rest, from Markdown and HTML.
-- [ ] Photos, documents and albums.
-- [ ] Go through a chat's history, its members and search results.
-- [ ] Buttons and inline queries for bots.
+- [x] Find people, groups and channels by name and remember how to address them.
+      _Decided: [the program keeps them](brain/decisions/DEC-20261231-7b30fa-addresses-are-remembered.md)._
+- [x] Send, edit, delete, forward, reply and pin.
+      _Decided: [in Telegram's own types](brain/decisions/DEC-20261231-5d92b8-messages-in-telegrams-types.md)._
+- [x] Bold, links and the rest, from Markdown and HTML.
+      _Decided: [mistakes fail](brain/decisions/DEC-20261231-e84c16-strict-formatting.md)._
+- [x] Photos, documents and albums.
+- [x] Go through a chat's history, its members and search results.
+- [x] Join, leave and moderate groups and channels.
+- [x] Buttons and inline queries for bots.
 
 ## 4 - Updates
 

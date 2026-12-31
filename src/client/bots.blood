@@ -1,0 +1,98 @@
+namespace telegore
+
+/// Buttons under a message, row by row.
+pub fn inline_buttons(rows: Vec<Vec<telegore.api.KeyboardInlineButton>>) -> telegore.api.ReplyMarkup {
+    let out: Vec<telegore.api.KeyboardInlineButtonRow> = []
+    for buttons in rows { out.push(telegore.api.KeyboardInlineButtonRow { buttons: buttons.clone() }) }
+    .InlineMarkup { rows: out }
+}
+
+/// A button that tells the bot it was pressed. `data` comes back with it, at most 64 bytes.
+pub fn button(text: str, data: [u8]) -> telegore.api.KeyboardInlineButton { telegore.api.KeyboardInlineButton { text: text.clone(), type: .Callback { data: data.to_vec() } } }
+
+pub fn link_button(text: str, url: str) -> telegore.api.KeyboardInlineButton { telegore.api.KeyboardInlineButton { text: text.clone(), type: .Url { url: url.clone() } } }
+
+/// Buttons instead of the keyboard. Pressing one sends its text.
+pub fn keyboard(rows: Vec<Vec<str>>) -> telegore.api.ReplyMarkup {
+    let out: Vec<telegore.api.KeyboardButtonRow> = []
+    for texts in rows {
+        let buttons: Vec<telegore.api.KeyboardButton> = []
+        for text in texts { buttons.push(telegore.api.KeyboardButton { text: text.clone(), type: .Default }) }
+        out.push(telegore.api.KeyboardButtonRow { buttons })
+    }
+    .KeyboardMarkup { resize: true, rows: out }
+}
+
+/// Takes away what [[telegore.keyboard]] put there.
+pub fn no_keyboard() -> telegore.api.ReplyMarkup { .KeyboardHide {} }
+
+/// Ends the wait of whoever pressed a button. A text shows for a moment, or until dismissed when `alert`.
+pub fn Client.answer_button(mut c: Client, query_id: i64, text: Option<str>, alert: bool) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.SetBotCallbackAnswer { alert, query_id, message: text.clone(), cache_time: 0 })?
+}
+
+/// Presses a button under a bot's message, as a user.
+pub fn Client.press(mut c: Client, chat: telegore.api.InputPeer, id: i32, data: [u8]) -> telegore.api.messages.BotCallbackAnswer needs { Network } fails { Error } {
+    c.call(telegore.api.messages.GetBotCallbackAnswer { peer: chat.clone(), msg_id: id, data: .Some(data.to_vec()) })?
+}
+
+/// A result of an inline query that sends a text.
+pub fn Client.article(c: Client, id: str, title: str, about: str, what: Outgoing) -> telegore.api.InputBotInlineResult {
+    .InputBotInlineResult { id: id.clone(), type: "article", title: .Some(title.clone()), description: .Some(about.clone()), send_message: c.inline_text(what) }
+}
+
+/// A result of an inline query that sends a file Telegram has. Nothing if `file` is neither a
+/// photo nor a document. `type` is one of Telegram's, such as `photo`, `file` or `gif`.
+pub fn Client.inline_file(c: Client, id: str, type: str, title: str, file: RemoteFile, caption: Outgoing) -> Option<telegore.api.InputBotInlineResult> {
+    let send_message = telegore.api.InputBotInlineMessage.MediaAuto { message: caption.text.clone(), entities: c.addressed(caption.entities), reply_markup: caption.buttons.clone() }
+    match stored_media(file) {
+        .Some(.Photo { id: photo, .. }) => .Some(.Photo { id: id.clone(), type: type.clone(), photo: photo.clone(), send_message })
+        .Some(.Document { id: document, .. }) => .Some(.Document { id: id.clone(), type: type.clone(), title: .Some(title.clone()), document: document.clone(), send_message })
+        _ => .None
+    }
+}
+
+priv fn Client.inline_text(c: Client, what: Outgoing) -> telegore.api.InputBotInlineMessage {
+    let entities = c.addressed(what.entities)
+    .Text { no_webpage: what.no_preview, message: what.text.clone(), entities, reply_markup: what.buttons.clone() }
+}
+
+/// Shows results to whoever typed the bot's name. Telegram keeps them for `keep_seconds`, for others
+/// who ask the same only when they are `for_everyone`. With `next`, Telegram asks again with it as the
+/// offset when they scroll to the end.
+pub fn Client.answer_inline(mut c: Client, query_id: i64, results: Vec<telegore.api.InputBotInlineResult>, keep_seconds: i32, for_everyone: bool, next: Option<str>) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.messages.SetInlineBotResults { private: !for_everyone, query_id, results: results.clone(), cache_time: keep_seconds, next_offset: next.clone() })?
+}
+
+/// Asks a bot for results, as a user who types its name in `chat`.
+pub fn Client.ask_inline(mut c: Client, bot: telegore.api.InputPeer, chat: telegore.api.InputPeer, query: str, offset: str) -> telegore.api.messages.BotResults needs { Network } fails { Error } {
+    let .Some(user) = user_of(bot) else { fail .Unsupported { what: "a bot that is a group" } }
+    let results = c.call(telegore.api.messages.GetInlineBotResults { bot: user, peer: chat.clone(), query: query.clone(), offset: offset.clone() })?
+    c.remember(results.users, [])
+    results
+}
+
+/// Sends one of the results of [[telegore.Client.ask_inline]].
+pub fn Client.send_inline(mut c: Client, chat: telegore.api.InputPeer, query_id: i64, id: str) -> telegore.api.Message needs { Network } fails { Error } {
+    let peer_id = c.peer_of(chat)?
+    let random_id = random_number()?
+    let updates = c.call(telegore.api.messages.SendInlineBotResult { peer: chat.clone(), random_id, query_id, id: id.clone() })?
+    c.sent(updates, peer_id, [random_id])[0].clone() ?? { fail .Unsupported { what: "an answer without the message" } }
+}
+
+/// Changes a message that was sent through an inline query. It lives in a data centre of its own.
+pub fn Client.edit_inline(mut c: Client, id: telegore.api.InputBotInlineMessageID, what: Outgoing) needs { Network } fails { Error } {
+    let dc = match id {
+        .InputBotInlineMessageID { dc_id, .. } => dc_id
+        .InputBotInlineMessageID64 { dc_id, .. } => dc_id
+    }
+    let entities = c.addressed(what.entities)
+    let _ = c.call_in(dc, telegore.api.messages.EditInlineBotMessage { no_webpage: what.no_preview, id: id.clone(), message: .Some(what.text.clone()), media: what.media.clone(), reply_markup: what.buttons.clone(), entities })?
+}
+
+/// What a bot offers when someone types `/`: names without the slash, and what each does.
+pub fn Client.set_commands(mut c: Client, commands: Vec<(str, str)>) needs { Network } fails { Error } {
+    let all: Vec<telegore.api.BotCommand> = []
+    for (command, description) in commands { all.push(telegore.api.BotCommand { command: command.clone(), description: description.clone() }) }
+    let _ = c.call(telegore.api.bots.SetBotCommands { scope: .Default, lang_code: "", commands: all })?
+}

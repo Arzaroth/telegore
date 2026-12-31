@@ -1,0 +1,78 @@
+namespace telegore
+
+/// Random numbers that count. The session takes 1, so the first message gets 2.
+layer Counting: std.sys.Random {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> {
+        let out = Vec.filled(n, 0u8)
+        if n == 8 { out[0] = (next.fetch_add(1, .Relaxed) + 1).to_u8() }
+        out
+    }
+}
+
+layer Staged = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Counting, std.sys.Threads.Live }
+
+const ANNA: telegore.api.InputPeer = .User { user_id: 7, access_hash: 70 }
+const CLUB: telegore.api.InputPeer = .Channel { channel_id: 9, access_hash: 90 }
+const GROUP: telegore.api.InputPeer = .Chat { chat_id: 5 }
+
+fn anna() -> telegore.api.User { .User { id: 7, access_hash: .Some(70), first_name: .Some("Anna"), last_name: .Some("B") } }
+
+fn said(id: i32, text: str, peer: telegore.api.Peer) -> telegore.api.Message { .Message { id, peer_id: peer.clone(), date: 1000 + id, message: text.clone() } }
+
+fn club() -> telegore.api.Chat { .Channel { id: 9, access_hash: .Some(90), title: "Club", photo: .Empty, date: 0 } }
+
+test "someone is found by name, link or number" {
+    provide { Staged } {
+        let found = telegore.api.contacts.ResolvedPeer { peer: .User { user_id: 7 }, chats: [], users: [anna()] }
+        let by_name = telegore.api.contacts.ResolveUsername { username: "anna" }
+        let steps = [
+            expect(by_name, found), expect(by_name, found), expect(telegore.api.contacts.ResolvePhone { phone: "331" }, found)
+            refused(400, "USERNAME_NOT_OCCUPIED"), refused(420, "FLOOD_WAIT_999")
+        ]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 5 }
+        assert client.find("@anna")? == .Some(ANNA) && client.find("https://t.me/anna/12")? == .Some(ANNA) && client.find("+331")? == .Some(ANNA)
+        assert client.find("nobody")?.is_none() && client.find("me")? == .Some(.Me)
+        assert (try client.find("x")).err() is .Some(.Refused { code, .. }) && code == 420
+    }
+}
+
+test "what is known about someone survives as bytes, and is not spoiled by a hint" {
+    provide { Staged } {
+        let (client, server) = at_home([.Ignore], [])?
+        defer { assert done(move client, move server) == 0 }
+        client.remember([anna(), .Empty { id: 1 }], [club(), .ChannelForbidden { id: 10, access_hash: 100, title: "" }, .Forbidden { id: 3, title: "" }])
+        client.remember([.User { min: true, id: 8, access_hash: .Some(1) }], [.Channel { min: true, id: 11, access_hash: .Some(1), title: "", photo: .Empty, date: 0 }])
+        assert client.address(.User { user_id: 8 }).is_none() && client.address(.Channel { channel_id: 11 }).is_none()
+        client.remember([.User { min: true, id: 7, access_hash: .Some(1) }], [.Channel { min: true, id: 9, access_hash: .Some(1), title: "", photo: .Empty, date: 0 }])
+        let kept = client.addresses()
+        client.book = AddressBook.new()
+        assert client.address(.User { user_id: 7 }).is_none() && client.address(.Channel { channel_id: 9 }).is_none()
+        assert !client.recall(b"nonsense") && !client.recall(kept[..kept.len() - 1]) && client.recall(kept)
+        assert client.address(.User { user_id: 7 }) == .Some(ANNA) && client.address(.Channel { channel_id: 9 }) == .Some(CLUB)
+        assert client.address(.Channel { channel_id: 10 }) == .Some(.Channel { channel_id: 10, access_hash: 100 })
+    }
+}
+
+test "people and channels are told apart" {
+    let from = std.Box.new<telegore.api.InputPeer>(.Me)
+    assert user_of(ANNA) == .Some(.InputUser { user_id: 7, access_hash: 70 }) && user_of(.Me) == .Some(.Me) && user_of(CLUB).is_none()
+    assert user_of(.UserFromMessage { peer: from.clone(), msg_id: 1, user_id: 2 }) == .Some(.FromMessage { peer: .Me, msg_id: 1, user_id: 2 })
+    assert channel_of(ANNA).is_none() && channel_of(.ChannelFromMessage { peer: from, msg_id: 1, channel_id: 2 }) == .Some(.FromMessage { peer: .Me, msg_id: 1, channel_id: 2 })
+}
+
+test "whoever wrote a message can be answered, even when only hinted at" {
+    provide { Staged } {
+        let (client, server) = at_home([.Ignore], [])?
+        defer { assert done(move client, move server) == 0 }
+        client.remember([anna()], [club()])
+        let club_box = std.Box.new<telegore.api.InputPeer>(CLUB.clone())
+        let in_club = telegore.api.Peer.Channel { channel_id: 9 }
+        assert client.writer_of(said(3, "", .User { user_id: 7 })) == .Some(ANNA) && client.writer_of(said(3, "", in_club)) == .Some(CLUB)
+        assert client.writer_of(.Message { out: true, id: 3, peer_id: .User { user_id: 7 }, date: 0, message: "" }) == .Some(.Me)
+        assert client.writer_of(.Message { id: 3, from_id: .Some(.User { user_id: 8 }), peer_id: in_club.clone(), date: 0, message: "" }) == .Some(.UserFromMessage { peer: club_box.clone(), msg_id: 3, user_id: 8 })
+        assert client.writer_of(.Service { id: 3, from_id: .Some(.Channel { channel_id: 8 }), peer_id: in_club, date: 0, action: .Empty }) == .Some(.ChannelFromMessage { peer: club_box, msg_id: 3, channel_id: 8 })
+        assert client.writer_of(said(3, "", .User { user_id: 8 })).is_none() && client.writer_of(.Empty { id: 1 }).is_none() && client.writer_of(said(3, "", .Chat { chat_id: 5 })).is_none()
+    }
+}

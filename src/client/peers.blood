@@ -1,0 +1,132 @@
+namespace telegore
+
+const BOOK_MARK: u32 = 0x31626774
+const BOOK_ENTRY: u64 = 17
+
+/// The numbers that go with people and channels. Telegram wants one with every request about them,
+/// and says it only when it mentions them.
+@derive(Eq, Show)
+struct AddressBook {
+    users: std.BTreeMap<i64, i64>
+    channels: std.BTreeMap<i64, i64>
+}
+
+fn AddressBook.new() -> AddressBook { AddressBook { users: std.BTreeMap.new(), channels: std.BTreeMap.new() } }
+
+/// Remembers how to address people and chats. Shortened mentions are skipped, since Telegram does
+/// not take their numbers in requests. The functions of this library do it by themselves:
+/// call this with what a method called by hand returned.
+pub fn Client.remember(mut c: Client, users: Vec<telegore.api.User>, chats: Vec<telegore.api.Chat>) {
+    for u in users {
+        if u is .User { id, access_hash: .Some(hash), min, .. } && !min { c.book.users.insert(id, hash) }
+    }
+    for chat in chats {
+        match chat {
+            .Channel { id, access_hash: .Some(hash), min, .. } if !min => c.book.channels.insert(id, hash)
+            .ChannelForbidden { id, access_hash, .. } => c.book.channels.insert(id, access_hash)
+            _ => {}
+        }
+    }
+}
+
+/// How to address someone or somewhere that a message mentions. Nothing if it was never seen.
+pub fn Client.address(c: Client, peer: telegore.api.Peer) -> Option<telegore.api.InputPeer> {
+    match peer {
+        .User { user_id } => if c.book.users.get_cloned(user_id) is .Some(access_hash) { .Some(.User { user_id, access_hash }) } else { .None }
+        .Chat { chat_id } => .Some(.Chat { chat_id })
+        .Channel { channel_id } => if c.book.channels.get_cloned(channel_id) is .Some(access_hash) { .Some(.Channel { channel_id, access_hash }) } else { .None }
+    }
+}
+
+/// How to address whoever wrote a message, even someone Telegram only hinted at. Nothing if the chat
+/// is unknown too.
+pub fn Client.writer_of(c: Client, message: telegore.api.Message) -> Option<telegore.api.InputPeer> {
+    let (out, msg_id, from_id, place) = match message {
+        .Message { out, id, from_id, peer_id, .. } => (out, id, from_id.clone(), peer_id.clone())
+        .Service { out, id, from_id, peer_id, .. } => (out, id, from_id.clone(), peer_id.clone())
+        .Empty { .. } => return .None
+    }
+    if from_id.is_none() && out && place is .User { .. } { return .Some(.Me) }
+    let writer = from_id ?? place.clone()
+    if writer is .Chat { .. } { return .None }
+    if c.address(writer) is .Some(known) { return .Some(known) }
+    let .Some(chat) = c.address(place) else { return .None }
+    match writer {
+        .User { user_id } => .Some(.UserFromMessage { peer: std.Box.new(chat), msg_id, user_id })
+        .Channel { channel_id } => .Some(.ChannelFromMessage { peer: std.Box.new(chat), msg_id, channel_id })
+        .Chat { .. } => .None
+    }
+}
+
+/// Finds someone or somewhere by name: `@name`, `t.me/name`, `+33612345678` for a contact, or `me`.
+pub fn Client.find(mut c: Client, name: str) -> Option<telegore.api.InputPeer> needs { Network } fails { Error } {
+    if name == "me" { return .Some(.Me) }
+    let asked = if name.starts_with("+") {
+        try c.call(telegore.api.contacts.ResolvePhone { phone: name[1..].clone() })
+    } else {
+        try c.call(telegore.api.contacts.ResolveUsername { username: bare_name(name) })
+    }
+    let found = match asked {
+        .Ok(r) => r.clone()
+        .Err(.Refused { reason, .. }) if reason == "USERNAME_NOT_OCCUPIED" || reason == "USERNAME_INVALID" || reason == "PHONE_NOT_OCCUPIED" => return .None
+        .Err(e) => fail e.clone()
+    }
+    c.remember(found.users, found.chats)
+    c.address(found.peer)
+}
+
+/// The people and channels this client can address, as bytes to keep next to its identity.
+pub fn Client.addresses(c: Client) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(BOOK_MARK)
+    for (id, hash) in c.book.users.entries_cloned() { put_entry(mut out, 0, id, hash) }
+    for (id, hash) in c.book.channels.entries_cloned() { put_entry(mut out, 1, id, hash) }
+    out.into_vec()
+}
+
+/// Takes back what [[telegore.Client.addresses]] gave. Says whether it could be read.
+pub fn Client.recall(mut c: Client, bytes: [u8]) -> bool {
+    if bytes.len() < 4 || (bytes.len() - 4) % BOOK_ENTRY != 0 || std.bytes.load_u32_le(bytes, 0) != BOOK_MARK { return false }
+    let at: u64 = 4
+    while at < bytes.len() {
+        let id = std.bytes.load_u64_le(bytes, at + 1).to_i64()
+        let hash = std.bytes.load_u64_le(bytes, at + 9).to_i64()
+        if bytes[at] == 0 { c.book.users.insert(id, hash) } else { c.book.channels.insert(id, hash) }
+        at += BOOK_ENTRY
+    }
+    true
+}
+
+priv fn put_entry(mut out: std.bytes.Bytes, kind: u8, id: i64, hash: i64) {
+    out.push_byte(kind)
+    out.push_u64_le(id.to_u64())
+    out.push_u64_le(hash.to_u64())
+}
+
+priv fn bare_name(name: str) -> str {
+    let rest = name.clone()
+    for start in ["https://", "http://", "t.me/", "telegram.me/", "@"] {
+        if rest.starts_with(start) { rest = rest[start.len()..].clone() }
+    }
+    let end = rest.find("/") catch { NotFound {} => rest.len() }
+    rest[..end].clone()
+}
+
+/// A channel or supergroup as the methods of `channels` want it. Nothing for people and small groups.
+pub fn channel_of(peer: telegore.api.InputPeer) -> Option<telegore.api.InputChannel> {
+    match peer {
+        .Channel { channel_id, access_hash } => .Some(.InputChannel { channel_id, access_hash })
+        .ChannelFromMessage { peer: from, msg_id, channel_id } => .Some(.FromMessage { peer: from.get().clone(), msg_id, channel_id })
+        _ => .None
+    }
+}
+
+/// A person as the methods about users want it. Nothing for groups and channels.
+pub fn user_of(peer: telegore.api.InputPeer) -> Option<telegore.api.InputUser> {
+    match peer {
+        .Me => .Some(.Me)
+        .User { user_id, access_hash } => .Some(.InputUser { user_id, access_hash })
+        .UserFromMessage { peer: from, msg_id, user_id } => .Some(.FromMessage { peer: from.get().clone(), msg_id, user_id })
+        _ => .None
+    }
+}

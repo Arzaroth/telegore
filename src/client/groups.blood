@@ -1,0 +1,117 @@
+namespace telegore
+
+/// Joins a public channel or supergroup.
+pub fn Client.join(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
+    let .Some(channel) = channel_of(chat) else { fail .Unsupported { what: "joining a small group without a link" } }
+    let _ = c.joined(c.call(telegore.api.channels.JoinChannel { channel })?)?
+}
+
+/// Joins with an invitation such as `https://t.me/+AbCd`. Nothing if someone has to accept first.
+pub fn Client.join_by_link(mut c: Client, link: str) -> Option<telegore.api.InputPeer> needs { Network } fails { Error } {
+    let .Some(hash) = invitation_of(link) else { fail .Unsupported { what: "a link that is not an invitation" } }
+    match try c.call(telegore.api.messages.ImportChatInvite { hash: hash.clone() }) {
+        .Ok(result) => {
+            let chats = c.joined(result)?
+            if chats.len() == 1 { c.address(about_chat(chats[0]).0) } else { c.invited_to(hash)? }
+        }
+        .Err(.Refused { reason, .. }) if reason == "INVITE_REQUEST_SENT" => .None
+        .Err(.Refused { reason, .. }) if reason == "USER_ALREADY_PARTICIPANT" => c.invited_to(hash)?
+        .Err(e) => fail e.clone()
+    }
+}
+
+/// Leaves a group or channel.
+pub fn Client.leave(mut c: Client, chat: telegore.api.InputPeer) needs { Network } fails { Error } {
+    if channel_of(chat) is .Some(channel) {
+        let _ = c.call(telegore.api.channels.LeaveChannel { channel })?
+    } else {
+        c.take_out(chat, .Me)?
+    }
+}
+
+/// Adds someone. Says whether it worked: people can refuse to be added and need a link then.
+pub fn Client.invite(mut c: Client, chat: telegore.api.InputPeer, who: telegore.api.InputPeer) -> bool needs { Network } fails { Error } {
+    let user = person(who)?
+    let answer = match chat {
+        .Chat { chat_id } => c.call(telegore.api.messages.AddChatUser { chat_id, user_id: user, fwd_limit: PAGE })?
+        _ => c.call(telegore.api.channels.InviteToChannel { channel: broad(chat)?, users: [user] })?
+    }
+    answer.missing_invitees.is_empty()
+}
+
+/// Removes someone, who can come back.
+pub fn Client.kick(mut c: Client, chat: telegore.api.InputPeer, who: telegore.api.InputPeer) needs { Network } fails { Error } {
+    c.ban(chat, who)?
+    if channel_of(chat).is_some() { c.restrict(chat, who, telegore.api.ChatBannedRights { until_date: 0 })? }
+}
+
+/// Removes someone for good. From a small group they can still be added again.
+pub fn Client.ban(mut c: Client, chat: telegore.api.InputPeer, who: telegore.api.InputPeer) needs { Network } fails { Error } {
+    if chat is .Chat { .. } { c.take_out(chat, person(who)?)? } else { c.restrict(chat, who, telegore.api.ChatBannedRights { view_messages: true, until_date: 0 })? }
+}
+
+/// Takes away what is `true` in `rights` until a moment, or for good when that is 0. Everything
+/// `false` gives all of it back.
+pub fn Client.restrict(mut c: Client, chat: telegore.api.InputPeer, who: telegore.api.InputPeer, rights: telegore.api.ChatBannedRights) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.channels.EditBanned { channel: broad(chat)?, participant: who.clone(), banned_rights: rights.clone() })?
+}
+
+/// Lets someone run a channel or supergroup, as far as `rights` go, with a title of their own.
+/// Everything `false` takes it back.
+pub fn Client.promote(mut c: Client, chat: telegore.api.InputPeer, who: telegore.api.InputPeer, rights: telegore.api.ChatAdminRights, title: Option<str>) needs { Network } fails { Error } {
+    let _ = c.call(telegore.api.channels.EditAdmin { channel: broad(chat)?, user_id: person(who)?, admin_rights: rights.clone(), rank: title.clone() })?
+}
+
+/// Deletes everything said in a chat, for everyone or only here.
+pub fn Client.clear(mut c: Client, chat: telegore.api.InputPeer, for_everyone: bool) needs { Network } fails { Error } {
+    if channel_of(chat) is .Some(channel) {
+        let _ = c.call(telegore.api.channels.DeleteHistory { for_everyone, channel, max_id: 0 })?
+        return
+    }
+    while c.call(telegore.api.messages.DeleteHistory { just_clear: true, revoke: for_everyone, peer: chat.clone(), max_id: 0 })?.offset > 0 {}
+}
+
+priv fn Client.take_out(mut c: Client, chat: telegore.api.InputPeer, user_id: telegore.api.InputUser) needs { Network } fails { Error } {
+    let .Chat { chat_id } = chat else { fail .Unsupported { what: "leaving a person" } }
+    let _ = c.call(telegore.api.messages.DeleteChatUser { chat_id, user_id: user_id.clone() })?
+}
+
+/// The chat of an invitation that was accepted.
+priv fn Client.invited_to(mut c: Client, hash: str) -> Option<telegore.api.InputPeer> needs { Network } fails { Error } {
+    let .Already { chat } = c.call(telegore.api.messages.CheckChatInvite { hash: hash.clone() })? else { return .None }
+    c.remember([], [chat.clone()])
+    c.address(about_chat(chat).0)
+}
+
+/// Every chat that is mentioned when joining one.
+priv fn Client.joined(mut c: Client, result: telegore.api.messages.ChatInviteJoinResult) -> Vec<telegore.api.Chat> fails { Error } {
+    let .Ok { updates } = result else { fail .Unsupported { what: "a chat that asks to be joined in a web page" } }
+    let (_, users, chats) = parts(updates)
+    c.remember(users, chats)
+    chats
+}
+
+priv fn person(who: telegore.api.InputPeer) -> telegore.api.InputUser fails { Error } {
+    let .Some(user) = user_of(who) else { fail .Unsupported { what: "a chat where a person is needed" } }
+    user
+}
+
+priv fn broad(chat: telegore.api.InputPeer) -> telegore.api.InputChannel fails { Error } {
+    let .Some(channel) = channel_of(chat) else { fail .Unsupported { what: "this in a small group or with a person" } }
+    channel
+}
+
+fn invitation_of(link: str) -> Option<str> {
+    let address = if link.starts_with("https://") { link[8..].clone() } else if link.starts_with("http://") { link[7..].clone() } else { link.clone() }
+    for start in ["t.me/+", "t.me/joinchat/", "telegram.me/+", "telegram.me/joinchat/"] {
+        if address.starts_with(start) { return word_in(address[start.len()..]) }
+    }
+    if link.starts_with("tg://join?invite=") { word_in(link[17..]) } else { .None }
+}
+
+/// What comes before the next part of an address.
+priv fn word_in(rest: str) -> Option<str> {
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '&' && rest.byte(end) != '#' { end += 1 }
+    if end > 0 { .Some(rest[..end].clone()) } else { .None }
+}

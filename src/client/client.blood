@@ -41,6 +41,8 @@ pub linear struct Client {
     priv away: Vec<Away>
     /// The keys a data centre may have.
     priv trusted: Vec<telegore.crypto.RsaKey>
+    priv book: AddressBook
+    priv own: Option<i64> = .None
 }
 
 /// A call on its way. Give it to [[telegore.Client.wait]].
@@ -74,11 +76,12 @@ fn Client.connect_to(options: Options, dc: i32, testing: bool, trusted: Vec<tele
         identity: Identity { dc, testing, key: agreed.key, salt: agreed.salt }
         away: Vec.new_linear()
         trusted: trusted.clone()
+        book: AddressBook.new()
     }
 }
 
 pub fn Client.close(move c: Client) needs { Network } {
-    let Client { link, away, trusted: _, options: _, exchange: _, identity: _ } = move c
+    let Client { link, away, trusted: _, book: _, own: _, options: _, exchange: _, identity: _ } = move c
     Vec.drain_with(move away) { move a => Away.close(move a) }
     telegore.net.Link.close(move link)
 }

@@ -6,8 +6,8 @@ A Telegram client library in [Blood](https://github.com/anomalyco/blood), with n
 dependencies. It speaks MTProto itself, as a user or a bot, and has every type and
 method of Telegram's API.
 
-**Status** Early. It signs in, moves files and calls any method. Convenient ways to
-handle messages and updates come next. See the [roadmap](ROADMAP.md).
+**Status** Early. It signs in, moves files, sends and reads messages and calls any
+method. A convenient way to follow updates comes next. See the [roadmap](ROADMAP.md).
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -54,6 +54,17 @@ let file = client.upload("notes.txt", bytes)?
 let down = telegore.Download.range(stored, 0, 4096)
 while down.next(mut client)? is .Some(piece) { keep(piece) }
 ```
+
+Messages take Markdown or HTML, and chats are read page by page:
+
+```blood
+let .Some(chat) = client.find("@durov")? else { return }
+let sent = client.send(chat, telegore.Outgoing.markdown("*Drip* [drop](https://example.com)")?)?
+let history = telegore.History.new(chat)
+while history.next(mut client)? is .Some(message) { show(telegore.text_of(message).text) }
+```
+
+The [messages page](brain/features/messages.md) has the rest: albums, members, bots.
 
 - A method is a struct, and its reply has the right type. `messages.sendMessage` is
   `telegore.api.messages.SendMessage`. [How names are made](brain/features/api.md).

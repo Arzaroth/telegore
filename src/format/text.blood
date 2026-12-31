@@ -1,0 +1,221 @@
+/// Text with bold, links and the rest, from Markdown and HTML and back.
+namespace telegore.format
+
+/// Text and what is special about its parts, the way Telegram sends it.
+@derive(Eq, Show)
+pub struct Text {
+    pub text: str
+    pub entities: Vec<telegore.api.MessageEntity> = []
+}
+
+/// Markup that cannot be read, `at` bytes in.
+@derive(Eq, Show)
+pub struct Malformed { pub at: u64 }
+
+/// Text without anything special.
+pub fn plain(text: str) -> Text { Text { text: text.clone() } }
+
+/// What Markdown and HTML can both say about a part of a text.
+@derive(Eq, Show)
+enum Style {
+    Bold
+    Italic
+    Underline
+    Strike
+    Spoiler
+    Code
+    Pre { language: str }
+    Link { url: str }
+    User { id: i64 }
+    Emoji { id: i64 }
+    Quote { collapsed: bool }
+}
+
+/// A text as it is read. Telegram counts in UTF-16, where some characters take two units.
+struct Builder {
+    text: str = ""
+    units: i32 = 0
+    open: Vec<Open> = []
+    entities: Vec<telegore.api.MessageEntity> = []
+}
+
+struct Open {
+    style: Style
+    offset: i32
+    /// Where the markup is, for an error.
+    at: u64
+}
+
+fn Builder.push(mut b: Builder, piece: str) {
+    b.text.push(piece)
+    b.units += units_in(piece)
+}
+
+fn units_in(piece: str) -> i32 {
+    let count: i32 = 0
+    for c in std.bytes.of_str(piece) {
+        if c < 0x80 || c >= 0xc0 { count += 1 }
+        if c >= 0xf0 { count += 1 }
+    }
+    count
+}
+
+fn Builder.begin(mut b: Builder, style: Style, at: u64) { b.open.push(Open { style: style.clone(), offset: b.units, at }) }
+
+/// Ends the style that began last, as if it ended `back` units ago.
+fn Builder.end(mut b: Builder, back: i32) {
+    let done = b.open.pop() catch { NotFound {} => return }
+    let length = b.units - back - done.offset
+    if length > 0 { b.entities.push(entity(done.style, done.offset, length)) }
+}
+
+fn Builder.is_open(b: Builder, style: Style) -> bool {
+    for o in b.open {
+        if o.style == style { return true }
+    }
+    false
+}
+
+fn Builder.is_last(b: Builder, style: Style) -> bool { !b.open.is_empty() && b.open[b.open.len() - 1].style == style }
+
+fn Builder.finish(mut b: Builder) -> Text fails { Malformed } {
+    if !b.open.is_empty() { fail Malformed { at: b.open[b.open.len() - 1].at } }
+    b.entities.sort_by() { x, y =>
+        let (a, m) = span(x)
+        let (c, n) = span(y)
+        if a != c { a.cmp(c) } else if m != n { n.cmp(m) } else { std.text.show(x).cmp(std.text.show(y)) }
+    }
+    Text { text: b.text.clone(), entities: b.entities.clone() }
+}
+
+fn entity(style: Style, offset: i32, length: i32) -> telegore.api.MessageEntity {
+    match style {
+        .Bold => .Bold { offset, length }
+        .Italic => .Italic { offset, length }
+        .Underline => .Underline { offset, length }
+        .Strike => .Strike { offset, length }
+        .Spoiler => .Spoiler { offset, length }
+        .Code => .Code { offset, length }
+        .Pre { language } => .Pre { offset, length, language: language.clone() }
+        .Link { url } => .TextUrl { offset, length, url: url.clone() }
+        .User { id } => .MentionName { offset, length, user_id: id }
+        .Emoji { id } => .CustomEmoji { offset, length, document_id: id }
+        .Quote { collapsed } => .Blockquote { collapsed, offset, length }
+    }
+}
+
+/// Nothing for what Telegram finds in a text by itself, such as hashtags.
+fn style_of(e: telegore.api.MessageEntity) -> Option<(Style, i32, i32)> {
+    match e {
+        .Bold { offset, length } => .Some((.Bold, offset, length))
+        .Italic { offset, length } => .Some((.Italic, offset, length))
+        .Underline { offset, length } => .Some((.Underline, offset, length))
+        .Strike { offset, length } => .Some((.Strike, offset, length))
+        .Spoiler { offset, length } => .Some((.Spoiler, offset, length))
+        .Code { offset, length } => .Some((.Code, offset, length))
+        .Pre { offset, length, language } => .Some((.Pre { language: language.clone() }, offset, length))
+        .TextUrl { offset, length, url } => .Some((.Link { url: url.clone() }, offset, length))
+        .MentionName { offset, length, user_id } => .Some((.User { id: user_id }, offset, length))
+        .CustomEmoji { offset, length, document_id } => .Some((.Emoji { id: document_id }, offset, length))
+        .Blockquote { collapsed, offset, length } => .Some((.Quote { collapsed }, offset, length))
+        _ => .None
+    }
+}
+
+priv fn span(e: telegore.api.MessageEntity) -> (i32, i32) { if style_of(e) is .Some((_, offset, length)) { (offset, length) } else { (0, 0) } }
+
+/// The style of a link, which may name a user or an emoji.
+fn style_of_link(url: str) -> Style {
+    if number_after(url, "tg://user?id=") is .Some(id) { return .User { id } }
+    if number_after(url, "tg://emoji?id=") is .Some(id) { return .Emoji { id } }
+    .Link { url: url.clone() }
+}
+
+priv fn number_after(url: str, start: str) -> Option<i64> {
+    if !url.starts_with(start) { return .None }
+    .Some(std.text.parse_i64(url[start.len()..]) ?? { return .None })
+}
+
+/// How a language writes styles.
+trait Dialect {
+    fn begin(language: Self, style: Style, mut out: str)
+    fn end(language: Self, style: Style, mut out: str)
+    /// Writes one character so that it is not taken for markup.
+    fn escape(language: Self, c: str, inside: [Style], mut out: str)
+}
+
+/// Writes a text in a language. Styles that cross are closed and begun again.
+fn render<D: Dialect>(text: Text, language: D) -> str {
+    let spans: Vec<(Style, i32, i32)> = []
+    for e in text.entities {
+        if style_of(e) is .Some((style, offset, length)) && offset >= 0 && length > 0 && length <= std.i32.MAX - offset { spans.push((style.clone(), offset, offset + length)) }
+    }
+    spans.sort_by() { x, y =>
+        let (s, a, m) = x
+        let (t, c, n) = y
+        if a != c {
+            a.cmp(c)
+        } else if m != n {
+            n.cmp(m)
+        } else if s is .Quote { .. } {
+            .Less
+        } else if t is .Quote { .. } {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let out = ""
+    let open: Vec<(Style, i32)> = []
+    let next: u64 = 0
+    let at: i32 = 0
+    let from: u64 = 0
+    while from < text.text.len() {
+        close_until(mut open, at, language, mut out)
+        while next < spans.len() {
+            let (style, start, stop) = spans[next].clone()
+            if start > at { break }
+            next += 1
+            if stop <= at || is_verbatim(open) { continue }
+            language.begin(style, mut out)
+            open.push((style, stop))
+        }
+        let to = from + 1
+        while to < text.text.len() && !text.text.is_char_boundary(to) { to += 1 }
+        let c = text.text[from..to]
+        let inside: Vec<Style> = []
+        for (style, _) in open { inside.push(style.clone()) }
+        language.escape(c, inside, mut out)
+        at += units_in(c)
+        from = to
+    }
+    close_until(mut open, std.i32.MAX, language, mut out)
+    out
+}
+
+/// Ends the styles that stop here, and for a moment those that began inside them.
+priv fn close_until<D: Dialect>(mut open: Vec<(Style, i32)>, at: i32, language: D, mut out: str) {
+    let first = open.len()
+    for i in 0..open.len() {
+        let (_, stop) = open[i]
+        if stop <= at && i < first { first = i }
+    }
+    let again: Vec<(Style, i32)> = []
+    while open.len() > first {
+        let (style, stop) = open.pop() catch { NotFound {} => return }
+        language.end(style, mut out)
+        if stop > at { again.push((style, stop)) }
+    }
+    while !again.is_empty() {
+        let (style, stop) = again.pop() catch { NotFound {} => return }
+        language.begin(style, mut out)
+        open.push((style, stop))
+    }
+}
+
+priv fn is_verbatim(open: Vec<(Style, i32)>) -> bool {
+    for (style, _) in open {
+        if style is .Code || style is .Pre { .. } { return true }
+    }
+    false
+}

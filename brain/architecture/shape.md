@@ -4,7 +4,8 @@ Each part knows only the ones below it.
 
 | Part | Does | Touches the outside |
 | --- | --- | --- |
-| `src/client/` | connects, calls, waits, reconnects, moves files | yes |
+| `src/client/` | connects, calls, waits, reconnects, moves files, sends and reads messages | yes |
+| `src/format/` | turns Markdown and HTML into Telegram's text and back | no |
 | `src/api/` | the types and methods of Telegram, generated | no |
 | `src/net/` | frames packets on a TCP connection | yes |
 | `src/mtproto/` | agrees on a key, seals packets, tracks unanswered calls | only asks for random bytes |

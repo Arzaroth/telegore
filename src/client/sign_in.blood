@@ -89,6 +89,8 @@ pub fn Client.me(mut c: Client) -> Option<telegore.api.User> needs { Network } f
 /// Signs out here and on no other device. The identity is worth nothing after this.
 pub fn Client.sign_out(mut c: Client) needs { Network } fails { Error } {
     let _ = c.call(telegore.api.auth.LogOut {})?
+    c.own = .None
+    c.book = AddressBook.new()
 }
 
 priv fn Client.try_password(mut c: Client, secret: str) -> telegore.api.User needs { Network } fails { Error } {
