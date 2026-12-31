@@ -43,7 +43,9 @@ A program that stops between handling and keeping gets the same update again. Wh
 missing and came in one piece has one place, at its end, so a program that stops halfway
 gets that piece again from its beginning.
 
-Without a place, `Client.next` begins with what happens from now on.
+Without a place, `Client.next` begins with what happens from now on. Until a program calls
+`Client.follow` or `Client.next`, updates are thrown away as they arrive, so one that only
+sends does not have to read them.
 
 ## A quiet connection
 

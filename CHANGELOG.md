@@ -19,3 +19,4 @@
 - Hear what happens in the account, in order and once, and go on from the same place after
   a restart.
 - Notice a connection that died in silence.
+- Throw away updates that no program asked for. They used to pile up in memory.

@@ -34,6 +34,18 @@ test "a program hears what happens, and what its own calls did" {
     }
 }
 
+test "what nobody wants to hear is not kept" {
+    provide { Staged } {
+        let steps = [push(boxed([came(11)], 0), telegore.api.NearestDc { country: "FR", this_dc: 2, nearest_dc: 4 }), .Tell { update: b"junk".to_vec(), body: telegore.tl.encode(telegore.api.NearestDc { country: "FR", this_dc: 2, nearest_dc: 4 }) }]
+        let (client, server) = at_home(steps.to_vec(), [])?
+        defer { assert done(move client, move server) == 2 }
+        for _ in 0..2 {
+            let _ = client.call(telegore.api.help.GetNearestDc {})?
+            assert client.exchange.update().is_none()
+        }
+    }
+}
+
 test "a program goes on where it was, and hears what it missed" {
     provide { Staged } {
         let missed = telegore.api.updates.Difference.Slice { new_messages: [said(11, "", .User { user_id: 7 })], new_encrypted_messages: [], other_updates: [.ChannelTooLong { channel_id: 9 }], chats: [club()], users: [anna()], intermediate_state: state(11, 1) }

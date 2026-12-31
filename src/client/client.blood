@@ -160,6 +160,7 @@ fn Client.advance(mut c: Client, deadline: u64) needs { Network } fails { Error 
     if packet is .Some(p) {
         c.heard = std.sys.Clock.now()
         c.exchange.receive(std.sys.Clock.wall(), p) catch { cause => fail .Exchange { cause } }
+        c.disregard()
         c.flush()?
         return
     }

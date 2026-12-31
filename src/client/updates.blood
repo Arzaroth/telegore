@@ -8,7 +8,10 @@ pub fn Client.follow(mut c: Client, place: Option<Place>) needs { Network } fail
         c.feed.ask(ACCOUNT, 0)
         for channel in p.behind { c.feed.ask(channel, 0) }
     } else {
-        c.feed = Feed.from(Place.of(c.call(telegore.api.updates.GetState {})?))
+        c.feed.asking = true
+        let state = try c.call(telegore.api.updates.GetState {})
+        c.feed.asking = false
+        c.feed = Feed.from(Place.of(state?))
         c.feed.ask(ACCOUNT, std.sys.Clock.now() + SILENCE_NS)
     }
     c.feed.following = true
@@ -54,6 +57,18 @@ fn Client.listen(mut c: Client) needs { std.sys.Clock } fails { Error } {
         let wire = telegore.tl.Reader.new(body)
         let updates: telegore.api.Updates = telegore.tl.read_last(mut wire) catch { telegore.tl.Bad { at } => fail .Unreadable { at } }
         c.take_in(updates)
+    }
+}
+
+/// Lets go of what Telegram said when nobody wants to hear it, or it would pile up. A scanned code
+/// is the one thing to notice.
+fn Client.disregard(mut c: Client) {
+    if c.feed.following || c.feed.asking { return }
+    while c.exchange.update() is .Some(body) {
+        let .Some(updates) = held_in<telegore.api.Updates>(body) else { continue }
+        for update in parts(updates).0 {
+            if update is .LoginToken { c.scanned = true }
+        }
     }
 }
 
