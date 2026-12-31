@@ -32,6 +32,15 @@ pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.s
 }
 
 fn Link.disguised(address: std.sys.SocketAddr, secret: [u8], dc: i32, padded: bool) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { LinkError } {
+    let (hello, outgoing, incoming) = greeting(secret, dc, padded)?
+    let link = Link.start(dial(address)?, hello)?
+    link.outgoing = .Some(outgoing)
+    link.incoming = .Some(incoming)
+    link.padded = padded
+    move link
+}
+
+fn greeting(secret: [u8], dc: i32, padded: bool) -> (Vec<u8>, telegore.crypto.CtrStream, telegore.crypto.CtrStream) needs { std.sys.Random } fails { LinkError } {
     let hello = random(64)?
     for attempt in 0..8 {
         if allowed(hello) { break }
@@ -39,11 +48,7 @@ fn Link.disguised(address: std.sys.SocketAddr, secret: [u8], dc: i32, padded: bo
     }
     if !allowed(hello) { fail .NoRandomness }
     let (outgoing, incoming) = initialize(mut hello, secret, dc, padded)
-    let link = Link.start(dial(address)?, hello)?
-    link.outgoing = .Some(outgoing)
-    link.incoming = .Some(incoming)
-    link.padded = padded
-    move link
+    (hello, outgoing, incoming)
 }
 
 priv fn dial(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { LinkError } {
@@ -83,6 +88,10 @@ pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random 
     framed.push_bytes(packet)
     if padding > 0 { framed.push_bytes(extra.view_of()[1..1 + padding]) }
     apply(mut l.outgoing, mut framed.slice_mut(0, 4 + length))
+    l.write(framed)?
+}
+
+fn Link.write(mut l: Link, framed: [u8]) needs { std.sys.Net } fails { LinkError } {
     std.sys.Net.send(l.fd, framed) catch {
         cause => {
             l.failed = true
@@ -97,11 +106,7 @@ pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs
     if l.failed { fail .Closed }
     loop {
         if l.packet()? is .Some(packet) { return .Some(packet) }
-        let now = std.sys.Clock.now()
-        if now >= deadline { return .None }
-        let ready: Vec<std.sys.PollEvent> = []
-        let count = std.sys.Poll.wait(mut l.poller, mut ready, .Some(deadline - now)) catch { cause => fail .Io { cause } }
-        if count == 0 { continue }
+        if !l.ready(deadline)? { return .None }
         let got = std.sys.Net.recv(l.fd, mut l.received) catch { cause => fail .Io { cause } }
         if got == 0 { fail .Closed }
         let end = l.received.len()
@@ -125,4 +130,14 @@ priv fn Link.packet(mut l: Link) -> Option<std.bytes.Bytes> fails { LinkError } 
         fail .Transport { code: 0 - code }
     }
     .Some(packet)
+}
+
+fn Link.ready(mut l: Link, deadline: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let ready: Vec<std.sys.PollEvent> = []
+        let count = std.sys.Poll.wait(mut l.poller, mut ready, .Some(deadline - now)) catch { cause => fail .Io { cause } }
+        if count > 0 { return true }
+    }
 }
