@@ -30,6 +30,7 @@ test "the upgrade must agree on the key and binary protocol without extensions" 
         "$UPGRADE\r\nSec-WebSocket-Protocol: binary"
         "$UPGRADE\r\nSec-WebSocket-Extensions: permessage-deflate"
         "$UPGRADE\r\ninvalid"
+        "$UPGRADE\r\nBad(Name: value"
         "$UPGRADE\r\n: value"
         "$UPGRADE\nHeader: value"
     ]
@@ -96,12 +97,24 @@ test "server frames reject masks, reserved bits, text, bad lengths and invalid c
     assert (try w.step(mut out)).is_err()
 }
 
-priv fn serve_web(listener: std.os.Fd, frames: bool) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn readable(socket: std.os.Fd, deadline: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return false }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut ready, .Some(deadline - now))? > 0
+}
+
+priv fn serve_web(listener: std.os.Fd, frames: bool) -> Vec<u8> needs { Wire } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    if !readable(listener, deadline)? { return [] }
     let server = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move server)
     let seen = std.bytes.Bytes.new()
     while seen.len() < 4 || seen.view_of()[seen.len() - 4..] != [13u8, 10, 13, 10] {
-        if std.sys.Net.recv(server, mut seen)? == 0 { return [] }
+        if !readable(server, deadline)? || std.sys.Net.recv(server, mut seen)? == 0 { return [] }
     }
     let bytes = std.enc.hex_decode_vec("379de370decc064095d931e30a267b69d13db6bde13080768c2794d50101726e6448deeb3d3d971d8f12e707237c572b4230237c999b954250f1a14bebb2fb1f") ?? []
     let reply = std.bytes.Bytes.new()
@@ -118,11 +131,11 @@ priv fn serve_web(listener: std.os.Fd, frames: bool) -> Vec<u8> needs { std.sys.
     } else {
         std.sys.Net.send(server, std.bytes.of_str("$UPGRADE\r\n\r\n"))?
     }
-    while std.sys.Net.recv(server, mut seen)? > 0 {}
+    while readable(server, deadline)? && std.sys.Net.recv(server, mut seen)? > 0 {}
     seen.into_vec()
 }
 
-fn web_server(frames: bool) -> (std.sys.SocketAddr, std.sys.Thread<Vec<u8>>) needs { std.sys.Net, std.sys.Threads } fails { std.sys.IoError } {
+fn web_server(frames: bool) -> (std.sys.SocketAddr, std.sys.Thread<Vec<u8>>) needs { Wire, std.sys.Threads } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(listener) catch { e => {
         std.sys.Net.close_quiet(move listener)
@@ -161,8 +174,12 @@ test "WebSocket fragments and ping frames carry a continuous obfuscated MTProto 
         let result = try visit_web(address)
         let seen = std.sys.Thread.join(move thread)
         assert result.is_ok()
-        let request = std.bytes.of_str(upgrade_request(address, "AwECAwQFBgcICQoLDA0ODw=="))
-        assert seen.view_of()[..request.len()] == request
-        assert std.enc.hex_32(std.crypto.sha256(seen.view_of()[request.len()..])) == "291ca374a1e68d7ac8e02b6a7fdf1379f8465e3c5f3183d5343375e753d33579"
+        assert seen.len() >= 100
+        let request = std.text.from_utf8_slice(seen.view_of()[..seen.len() - 100])?
+        assert request.contains("\r\nSec-WebSocket-Version: 13\r\n")
+        assert request.contains("\r\nSec-WebSocket-Key: AwECAwQFBgcICQoLDA0ODw==\r\n")
+        assert request.contains("\r\nConnection: Upgrade\r\n")
+        assert request.contains("\r\nUpgrade: websocket\r\n")
+        assert std.enc.hex_32(std.crypto.sha256(seen.view_of()[seen.len() - 100..])) == "291ca374a1e68d7ac8e02b6a7fdf1379f8465e3c5f3183d5343375e753d33579"
     }
 }

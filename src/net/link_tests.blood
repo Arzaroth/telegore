@@ -74,3 +74,44 @@ test "a port nobody listens on is an error" {
         assert refused.is_err()
     }
 }
+
+test "an expired deadline still yields the second buffered WebSocket packet" {
+    provide { Local } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        link.ws.active = true
+        for n in 1..3 {
+            link.ws.input.push_bytes([0x82u8, 12, 8, 0, 0, 0])
+            link.ws.input.push_u64_le(n)
+        }
+        assert link.receive(std.sys.Clock.now() + 1_000_000_000)? is .Some(a) && std.bytes.load_u64_le(a, 0) == 1
+        assert link.receive(0)? is .Some(b) && std.bytes.load_u64_le(b, 0) == 2
+        assert link.receive(0)?.is_none()
+    }
+}
+
+test "a peer that stops reading cannot stall a pong past the receive deadline" {
+    provide { Local } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        link.ws.active = true
+        std.sys.Net.set_nonblocking(link.fd, true)?
+        let block = std.bytes.Bytes.new()
+        block.push_bytes(Vec.filled(65536, 1u8))
+        for i in 0..1024 {
+            if (try std.sys.Net.send_from(link.fd, block, 0)).err() is .Some(e) && e.kind is .WouldBlock { break }
+        }
+        std.sys.Net.set_nonblocking(link.fd, false)?
+        for i in 0..4096 {
+            link.ws.input.push_bytes([0x89u8, 125])
+            link.ws.input.push_bytes(block.view_of()[..125])
+        }
+        let start = std.sys.Clock.now()
+        let stopped = try link.receive(start + 50_000_000)
+        assert std.sys.Clock.now() - start < 2_000_000_000
+        assert stopped.is_err()
+        assert (try link.receive(0)).err() is .Some(.Closed)
+    }
+}
