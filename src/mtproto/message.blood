@@ -17,6 +17,11 @@ pub fn AuthKey.new(bytes: [u8; 256]) -> AuthKey {
     AuthKey { bytes, id: std.bytes.load_u64_le(std.crypto.sha1(bytes), 12) }
 }
 
+fn AuthKey.wipe(mut k: AuthKey) {
+    std.mem.volatile_zero(mut k.bytes)
+    k.id = 0
+}
+
 pub fn AuthKey.expose(k: AuthKey) -> [u8] from { k } { k.bytes[..] }
 
 /// What a handshake proves knowledge of the key with.
