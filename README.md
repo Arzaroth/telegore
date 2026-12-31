@@ -143,7 +143,11 @@ work while the chat is in memory. Have both people compare `Chat.verification()`
 trusted channel before sending anything sensitive. The short fingerprint sent
 through Telegram only checks for mistakes.
 
-Use this for testing. [The remaining work](ROADMAP.md) includes key rotation,
+Call [`Chat.next_rekey`](brain/features/secret-chats.md#rotate-the-key) on
+a timer and after sending or receiving messages. Send each returned call
+to keep key rotation working in both directions.
+
+Use this for testing. [The remaining work](ROADMAP.md) includes
 recovery after a restart and encrypted attachments. The library cannot enforce
 disappearing messages in your app.
 
