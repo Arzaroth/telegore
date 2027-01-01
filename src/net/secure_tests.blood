@@ -1,8 +1,10 @@
 namespace telegore.net
 
-priv layer Script(address: std.sys.SocketAddr): Tls {
+layer Script(address: std.sys.SocketAddr, flights: bool): Tls {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } {
         if host != "venus.web.telegram.org" { fail .TlsFailed }
+        if count.fetch_add(1, .Relaxed) != 0 { fail .TlsFailed }
         address
     }
     fn start(host: str) -> [u8; 16] fails { LinkError } {
@@ -11,6 +13,15 @@ priv layer Script(address: std.sys.SocketAddr): Tls {
     }
     fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } {
         if id[0] != 9 { fail .TlsFailed }
+        if flights {
+            if input.len() < 2 {
+                reply.push(10)
+                return false
+            }
+            if input.view_of() != [11u8, 12] { fail .TlsFailed }
+            input.clear()
+            reply.push(13)
+        }
         true
     }
     fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError } {
@@ -41,7 +52,7 @@ test "secure WebSocket uses the DC name, the test path and buffered records" {
     provide { Local, std.sys.Threads.Live } {
         let (address, thread) = web_server(true)?
         let result = try {
-            provide { Script(address) } { secure_visit()? }
+            provide { Script(address, false) } { secure_visit()? }
         }
         let seen = std.sys.Thread.join(move thread)
         assert result.is_ok()

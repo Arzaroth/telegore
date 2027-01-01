@@ -206,3 +206,22 @@ test "the WebSocket route upgrades the configured address and sends a masked clo
         assert seen.view_of()[seen.len() - 8..] == [0x88u8, 0x82, 0, 1, 2, 3, 3, 233]
     }
 }
+
+test "secure WebSocket reuses the established destination under a renewal deadline" {
+    provide { telegore.net.Local, std.sys.Threads.Live } {
+        let (address, thread) = telegore.net.web_server(false)?
+        let result = try {
+            provide { telegore.net.Script(address, false) } {
+                let options = telegore.Options { api_id: 1, transport: .SecureWebSocket }
+                let identity = telegore.Identity { dc: 2, testing: true, key: telegore.mtproto.shared_key(), salt: 5 }
+                let client = telegore.Client.connect(options, .Some(identity))?
+                defer telegore.Client.close(move client)
+                client.options.temporary_keys = true
+                client.renew_at = 0
+                let _ = client.renew_if_due(std.sys.Clock.now() + 100_000_000)?
+            }
+        }
+        let _ = std.sys.Thread.join(move thread)
+        assert result.err() is .Some(.Link { cause: .Closed })
+    }
+}
