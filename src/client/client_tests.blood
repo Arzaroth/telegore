@@ -1,6 +1,6 @@
 namespace telegore
 
-bundle World = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads }
+bundle World = { Network, std.sys.Threads }
 
 priv const HELLO: u32 = 0xda9b0d0d
 
@@ -144,7 +144,7 @@ test "every data centre has an address, and others have none" {
     for dc in 1i32..6 { assert address_of(dc, false).is_some() }
     for dc in 1i32..4 { assert address_of(dc, true).is_some() && address_of(dc, true) != address_of(dc, false) }
     assert address_of(4, true).is_none() && address_of(0, false).is_none()
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { Loopback } {
         let got = try { Client.close(Client.connect(Options { api_id: 1, dc: 9 }, .None)?) }
         assert got.err() is .Some(.NoSuchCentre { dc }) && dc == 9
     }

@@ -11,8 +11,9 @@ struct WebSocket {
     remaining: u64 = 0
 }
 
-fn upgrade_request(address: std.sys.SocketAddr, key: str) -> str {
-    "GET /apiws HTTP/1.1\r\nHost: ${address.text()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
+fn upgrade_request(host: str, key: str, testing: bool) -> str {
+    let path = if testing { "/apiws_test" } else { "/apiws" }
+    "GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n"
 }
 
 fn expected_accept(key: str) -> str {
@@ -75,7 +76,7 @@ fn check_upgrade(response: [u8], expected: str) fails { LinkError } {
 
 fn WebSocket.upgraded(mut w: WebSocket, expected: str, start: u64) -> bool fails { LinkError } {
     let bytes = w.input.view_of()
-    for i in start..bytes.len() {
+    for i in start..std.num.min(bytes.len(), HEADER_LIMIT) {
         if bytes[i] == 10 && i >= 3 && bytes[i - 3..i + 1] == [13u8, 10, 13, 10] {
             check_upgrade(bytes[..i - 3], expected)?
             w.input.consume(i + 1)

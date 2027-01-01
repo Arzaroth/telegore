@@ -1,0 +1,82 @@
+namespace telegore.net
+
+pub shareable service Tls default NoTls {
+    fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError }
+    fn start(host: str) -> [u8; 16] fails { LinkError }
+    fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError }
+    fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError }
+    fn read_record(id: [u8; 16], mut input: Vec<u8>, mut plain: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError }
+    fn close(id: [u8; 16]) -> Vec<u8>
+}
+
+pub layer NoTls: Tls {
+    fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } { fail .TlsUnavailable }
+    fn start(host: str) -> [u8; 16] fails { LinkError } { fail .TlsUnavailable }
+    fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } { fail .TlsUnavailable }
+    fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError } { fail .TlsUnavailable }
+    fn read_record(id: [u8; 16], mut input: Vec<u8>, mut plain: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } { fail .TlsUnavailable }
+    fn close(id: [u8; 16]) -> Vec<u8> { [] }
+}
+
+fn web_host(dc: i32) -> Option<str> {
+    match dc {
+        1 => .Some("pluto.web.telegram.org")
+        2 => .Some("venus.web.telegram.org")
+        3 => .Some("aurora.web.telegram.org")
+        4 => .Some("vesta.web.telegram.org")
+        5 => .Some("flora.web.telegram.org")
+        _ => .None
+    }
+}
+
+priv fn Link.more_records(mut l: Link, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    if l.records.len() >= 65536 { fail .Malformed }
+    if !l.ready(deadline)? { return false }
+    let bytes = std.bytes.Bytes.new()
+    let got = std.sys.Net.recv_upto(l.fd, mut bytes, 65536 - l.records.len()) catch { cause => fail .Io { cause } }
+    if got == 0 { fail .Closed }
+    l.records.append_copy(bytes.into_vec())
+    true
+}
+
+fn Link.negotiate(mut l: Link, host: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Tls } fails { LinkError } {
+    let id = Tls.start(host)?
+    l.secure = .Some(id)
+    loop {
+        if std.sys.Clock.now() >= deadline { fail .Closed }
+        let reply: Vec<u8> = []
+        let done = Tls.handshake(id, mut l.records, mut reply)?
+        if !reply.is_empty() { l.transmit(move reply, deadline)? }
+        if done { return }
+        if !l.more_records(deadline)? { fail .Closed }
+    }
+}
+
+fn Link.read_web(mut l: Link, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Tls } fails { LinkError } {
+    let .Some(id) = l.secure else {
+        if !l.ready(deadline)? { return false }
+        let limit = if l.ws.active { 65536 } else { HEADER_LIMIT - l.ws.input.len() }
+        let got = std.sys.Net.recv_upto(l.fd, mut l.ws.input, limit) catch { cause => fail .Io { cause } }
+        if got == 0 { fail .Closed }
+        return true
+    }
+    loop {
+        let reply: Vec<u8> = []
+        let plain: Vec<u8> = []
+        let before = l.records.len()
+        let processed = Tls.read_record(id, mut l.records, mut plain, mut reply)?
+        if !reply.is_empty() { l.transmit(move reply, deadline)? }
+        if !plain.is_empty() {
+            l.ws.input.push_bytes(plain)
+            return true
+        }
+        if processed {
+            if l.records.len() >= before { fail .Malformed }
+        } else if !l.more_records(deadline)? { return false }
+    }
+}
+
+fn Link.encode_web(l: Link, data: [u8]) -> Vec<u8> needs { Tls } fails { LinkError } {
+    if l.secure is .Some(id) { return Tls.seal(id, data)? }
+    data.to_vec()
+}

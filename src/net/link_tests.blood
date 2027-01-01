@@ -1,8 +1,8 @@
 namespace telegore.net
 
-layer SocketTest = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live }
+layer SocketTest = { telegore.net.NoTls, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live }
 
-bundle Wire = { std.sys.Net, std.sys.Poll, std.sys.Clock }
+bundle Wire = { Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
 
 priv fn far() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 1_000_000_000 }
 

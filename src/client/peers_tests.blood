@@ -10,7 +10,7 @@ layer Counting: std.sys.Random {
     }
 }
 
-layer Staged = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Counting, std.sys.Threads.Live }
+layer Staged = { telegore.net.NoTls, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Counting, std.sys.Threads.Live }
 
 const ANNA: telegore.api.InputPeer = .User { user_id: 7, access_hash: 70 }
 const CLUB: telegore.api.InputPeer = .Channel { channel_id: 9, access_hash: 90 }
