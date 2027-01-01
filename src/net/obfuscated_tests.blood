@@ -8,7 +8,7 @@ layer Sequence: std.sys.Random {
     }
 }
 
-layer Local = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Sequence }
+layer Local = { telegore.net.NoTls, telegore.net.NoLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, Sequence }
 
 priv fn exchange(secret: Vec<u8>, dc: i32, size: u64, expected: str, reply: str) needs { Wire, std.sys.Random } fails { std.sys.IoError, LinkError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?

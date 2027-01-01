@@ -36,6 +36,55 @@ wraps the ordinary MTProto exchange and leaves its authentication checks in plac
 A failed write may have sent only part of a frame. The link then refuses further
 reads and writes. The client must reconnect before sending again.
 
+## Secure WebSocket
+
+Use the development version of Telegore. Version 0.1.0 predates this
+transport. The core has no TLS dependency. Its default `telegore.net.NoTls`
+layer returns `TlsUnavailable` for this route. Programs using the other
+transports can keep `needs { telegore.Network }` on `main`. Tests that
+supply network services explicitly can use `telegore.net.NoTls` and
+`telegore.net.NoLookup` for transports that do not use TLS.
+
+For WSS with Blood 0.0.28, include [provider.blood](../../wss/provider.blood)
+from the same revision in your application's source directory. The file
+declares `namespace wss`. Blood cannot fetch the `wss` workspace member
+separately because it depends on the repository root. Add the first-party
+package with `blood pkg add tls --caps Fs`. The application needs `.Net`,
+`.Clock`, `.Random`, `.Scheduler` and `.Fs` for this example. The scheduler
+runs a DNS refresh if a key renewal fails. File access covers the system
+trust store. The grant to Telegore stays unchanged.
+
+```blood
+namespace consumer
+
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Threads, std.sys.TlsRoots } fails { tls.Error, telegore.Error } {
+    let roots = tls.TrustStore.system()?
+    provide { tls.Unaudited, wss.Lookup, wss.Provider(roots) } {
+        let options = telegore.Options { api_id: 1, testing: true, transport: .SecureWebSocket }
+        let client = telegore.Client.connect(options, .None)?
+        defer telegore.Client.close(move client)
+        let _ = client.call(telegore.api.help.GetConfig {})?
+    }
+}
+```
+
+The provider uses Blood's experimental [TLS 1.3 implementation](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/tls).
+Use it for testing. Keep the provider in scope until every client using it
+has closed. Each link has its own TLS session. The provider verifies the
+server name before the upgrade and never retries over plaintext.
+
+The [data centre name](https://core.telegram.org/mtproto/transports#tls-uri-format)
+sets the certificate name, SNI and Host header. The provider uses the first
+usable DNS answer on port 443. `Options.address` or `Options.centres` can
+supply an address and port instead. The restored identity selects the data
+centre and the path, `/apiws_test` for test accounts or `/apiws` for production.
+A data centre without a defined web hostname gives `NoSuchCentre`. DNS at
+initial connection and reconnect is synchronous. Temporary key renewal reuses
+the connected address once and establishes a new TLS session. After failure,
+the next attempt refreshes DNS within its remaining budget. A pending
+lookup stays with the link for the next attempt. Closing a link waits for
+any outstanding system lookup to finish.
+
 ## Temporary keys
 
 With `Options.temporary_keys` the first API call waits for a successful binding.
@@ -88,6 +137,10 @@ ignored when they come.
 Whatever Telegram says unasked is kept for [`Client.next`](updates.md).
 
 ## Sources
+
+- [Secure WebSocket](../decisions/DEC-20270101-61bab2-secure-websocket.md)
+- [TLS service](../../src/net/secure.blood)
+- [TLS provider](../../wss/provider.blood)
 
 - [src/client/temporary.blood](../../src/client/temporary.blood)
 - [src/client/client.blood](../../src/client/client.blood)

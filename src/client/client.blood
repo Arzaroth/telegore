@@ -5,12 +5,13 @@ const NS_PER_SECOND: u64 = 1_000_000_000
 const HANDSHAKES: u64 = 3
 const FOREVER: u64 = 1 << 62
 
-pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, telegore.net.Tls, telegore.net.Lookup }
 
 pub enum Transport {
     Tcp
     Obfuscated
     WebSocket
+    SecureWebSocket
     /// The decoded 16-byte secret, optionally prefixed with 0xdd for padded intermediate.
     MtProxy { address: std.sys.SocketAddr, secret: Vec<u8> }
 }
@@ -259,10 +260,10 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
 }
 
 fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
-    open_until(o, dc, testing, FOREVER)?
+    open_until(o, dc, testing, FOREVER, .None)?
 }
 
-fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net.Link needs { Network } fails { Error } {
+fn open_until(o: Options, dc: i32, testing: bool, deadline: u64, connected: Option<std.sys.SocketAddr>) -> telegore.net.Link needs { Network } fails { Error } {
     let now = std.sys.Clock.now()
     if now >= deadline { fail .TimedOut }
     let budget = deadline - now
@@ -271,9 +272,17 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net
         if dc < 1 || dc >= 10_000 { fail .NoSuchCentre { dc } }
         return telegore.net.Link.disguised_until(address, secret, dc + offset, deadline) catch { cause => fail .Link { cause } }
     }
+    if o.transport is .SecureWebSocket {
+        let .Some(host) = telegore.net.web_host(dc) else { fail .NoSuchCentre { dc } }
+        let address = if o.override_address(dc) is .Some(custom) { custom }
+        else if connected is .Some(previous) { previous } else {
+            telegore.net.Lookup.resolve(host) catch { cause => fail .Link { cause } }
+        }
+        return telegore.net.Link.websocket_until(address, deadline, .Some(host), testing) catch { cause => fail .Link { cause } }
+    }
     let .Some(address) = o.find(dc, testing) else { fail .NoSuchCentre { dc } }
     if o.transport is .WebSocket {
-        return telegore.net.Link.websocket_until(address, deadline) catch { cause => fail .Link { cause } }
+        return telegore.net.Link.websocket_until(address, deadline, .None, false) catch { cause => fail .Link { cause } }
     }
     if o.transport is .Obfuscated {
         return telegore.net.Link.disguised_until(address, [], 0, deadline) catch { cause => fail .Link { cause } }
@@ -281,11 +290,15 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net
     telegore.net.Link.open_for(address, budget) catch { cause => fail .Link { cause } }
 }
 
-priv fn Options.find(o: Options, dc: i32, testing: bool) -> Option<std.sys.SocketAddr> {
+fn Options.override_address(o: Options, dc: i32) -> Option<std.sys.SocketAddr> {
     for centre in o.centres {
         if centre.dc == dc { return .Some(centre.address) }
     }
-    if o.address.is_some() { return o.address }
+    o.address
+}
+
+priv fn Options.find(o: Options, dc: i32, testing: bool) -> Option<std.sys.SocketAddr> {
+    if o.override_address(dc) is .Some(addr) { return .Some(addr) }
     let .Some(address) = address_of(dc, testing) else { return .None }
     .Some(if o.transport is .WebSocket { address.with_port(80) } else { address })
 }

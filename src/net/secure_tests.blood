@@ -1,0 +1,106 @@
+namespace telegore.net
+
+layer Script(address: std.sys.SocketAddr, flights: bool): Tls, Lookup {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { LinkError } { fail .TlsFailed }
+    fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } {
+        if host != "venus.web.telegram.org" { fail .TlsFailed }
+        if count.fetch_add(1, .Relaxed) != 0 { fail .TlsFailed }
+        address
+    }
+    fn start(host: str) -> [u8; 16] fails { LinkError } {
+        if host != "venus.web.telegram.org" { fail .TlsFailed }
+        [9; 16]
+    }
+    fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } {
+        if id[0] != 9 { fail .TlsFailed }
+        if flights {
+            if input.len() < 2 {
+                reply.push(10)
+                return false
+            }
+            if input.view_of() != [11u8, 12] { fail .TlsFailed }
+            input.clear()
+            reply.push(13)
+        }
+        true
+    }
+    fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError } {
+        if id[0] != 9 { fail .TlsFailed }
+        data.to_vec()
+    }
+    fn read_record(id: [u8; 16], mut input: Vec<u8>, mut plain: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } {
+        if input.is_empty() { return false }
+        let count = std.num.min(7, input.len())
+        for i in 0..count { plain.push(input[i]) }
+        input.drop_front(count)
+        true
+    }
+    fn close(id: [u8; 16]) -> Vec<u8> { [1, 2, 3] }
+}
+
+priv fn secure_visit() needs { telegore.Network } fails { LinkError } {
+    let options = telegore.Options { api_id: 1, transport: .SecureWebSocket }
+    let link = telegore.open(options, 2, true) catch { _ => fail .TlsFailed }
+    defer Link.close(move link)
+    link.send([1u8, 2, 3, 4])?
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    assert link.receive(deadline)? is .Some(a) && a.view_of()[20..] == [97u8, 98, 99, 100]
+    assert link.receive(deadline)? is .Some(b) && b.len() == 24
+}
+
+test "secure WebSocket uses the DC name, the test path and buffered records" {
+    provide { Local, std.sys.Threads.Live } {
+        let (address, thread) = web_server(true)?
+        let result = try {
+            provide { Script(address, false) } { secure_visit()? }
+        }
+        let seen = std.sys.Thread.join(move thread)
+        assert result.is_ok()
+        let prefix = b"GET /apiws_test HTTP/1.1\r\nHost: venus.web.telegram.org\r\n"
+        assert seen.len() > prefix.len() && seen.view_of()[..prefix.len()] == prefix
+        assert seen.view_of()[seen.len() - 3..] == [1u8, 2, 3]
+    }
+}
+
+test "secure WebSocket rejects missing TLS and unknown data centres" {
+    provide { Local } {
+        let options = telegore.Options { api_id: 1, transport: .SecureWebSocket }
+        for dc in 1i32..6 {
+            assert (try { Link.close(telegore.open(options, dc, false)?) }).err() is .Some(.Link { cause: .TlsUnavailable })
+        }
+        assert (try { Link.close(telegore.open(options, 9, false)?) }).err() is .Some(.NoSuchCentre { .. })
+        assert (try Tls.start("host")).err() is .Some(.TlsUnavailable)
+        let id: [u8; 16] = [0; 16]
+        let input: Vec<u8> = []
+        let plain: Vec<u8> = []
+        let reply: Vec<u8> = []
+        assert (try Tls.handshake(id, mut input, mut reply)).is_err()
+        assert (try Tls.read_record(id, mut input, mut plain, mut reply)).is_err()
+        assert (try Tls.seal(id, b"hello")).is_err()
+        assert Tls.close(id).is_empty()
+    }
+}
+
+priv layer SlowGreeting: std.sys.Random needs { std.sys.Random, std.sys.Clock } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        if n == 64 { std.sys.Clock.sleep(std.time.nanos(250_000_000)) }
+        std.sys.Random.bytes(n)?
+    }
+}
+
+test "a WebSocket greeting cannot start after the upgrade deadline" {
+    provide { Local, std.sys.Threads.Live } {
+        let (address, thread) = web_server(false)?
+        let result = try {
+            provide { SlowGreeting } {
+                let deadline = std.sys.Clock.now() + 200_000_000
+                Link.close(Link.websocket_until(address, deadline, .None, false)?)
+            }
+        }
+        let seen = std.sys.Thread.join(move thread)
+        assert result.err() is .Some(.Closed)
+        assert seen.len() >= 12 && seen.view_of()[seen.len() - 12..seen.len() - 8] == b"\r\n\r\n"
+        assert seen[seen.len() - 8] == 0x88
+    }
+}

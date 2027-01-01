@@ -13,7 +13,7 @@ priv fn using_keys(port: u16) -> Options {
 priv fn bound() -> telegore.mtproto.Step { .Answer { body: telegore.tl.encode(true) } }
 
 test "temporary keys bind before the first API call and leave a saved identity intact" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([bound(), answer(2)])?
         let got = try {
             let client = Client.connect(using_keys(port), .Some(known()))?
@@ -28,7 +28,7 @@ test "temporary keys bind before the first API call and leave a saved identity i
 }
 
 test "temporary keys use a distinct permanent handshake for a newcomer" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([bound(), answer(2)])?
         let got = try {
             let client = Client.connect(using_keys(port), .None)?
@@ -42,7 +42,7 @@ test "temporary keys use a distinct permanent handshake for a newcomer" {
 }
 
 test "temporary binding refuses false, malformed and rejected answers without fallback" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let cases: Vec<telegore.mtproto.Step> = [
             .Answer { body: telegore.tl.encode(false) },
             .Answer { body: [1, 2, 3, 4] },
@@ -61,7 +61,7 @@ test "temporary binding refuses false, malformed and rejected answers without fa
 }
 
 test "temporary keys retry a rejected proof once with a fresh message" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let refused = telegore.mtproto.Step.Refuse { code: 400, reason: "ENCRYPTED_MESSAGE_INVALID" }
         let (port, server) = telegore.mtproto.play([refused.clone(), bound()])?
         let got = try { Client.close(Client.connect(using_keys(port), .Some(known()))?) }
@@ -75,7 +75,7 @@ test "temporary keys retry a rejected proof once with a fresh message" {
 }
 
 test "temporary key loss does not replay a pending call in another session" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([bound(), .Raw { bytes: [108, 254, 255, 255] }, bound(), answer(4)])?
         let got = try {
             let client = Client.connect(using_keys(port), .Some(known()))?
@@ -90,7 +90,7 @@ test "temporary key loss does not replay a pending call in another session" {
 }
 
 test "temporary keys rotate before another call once the renewal time arrives" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([.Depart { body: telegore.tl.encode(true) }, bound(), answer(3)])?
         let got = try {
             let client = Client.connect(using_keys(port), .Some(known()))?
@@ -106,7 +106,7 @@ test "temporary keys rotate before another call once the renewal time arrives" {
 }
 
 test "temporary key loss reports an unknown outcome even if the next binding fails" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let refused = telegore.mtproto.Step.Refuse { code: 400, reason: "TEMP_AUTH_KEY_EMPTY" }
         let (port, server) = telegore.mtproto.play([bound(), .Raw { bytes: [108, 254, 255, 255] }, refused])?
         let got = try {
@@ -123,7 +123,7 @@ test "temporary key loss reports an unknown outcome even if the next binding fai
 }
 
 test "temporary renewal shares the caller deadline when the handshake stalls" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move silent)
         let stalled = std.sys.SocketAddr.localhost(std.sys.Net.local_port(silent)?)

@@ -23,7 +23,11 @@ fn Client.renew_if_due(mut c: Client, deadline: u64) -> bool needs { Network } f
     let _ = c.retire_if_due()
     if c.renew_at != 0 { return false }
     let until = std.num.min(deadline, std.sys.Clock.now() + c.options.timeout_seconds * NS_PER_SECOND)
-    let fresh = open_until(c.options, c.identity.dc, c.identity.testing, until)?
+    let dc = c.identity.dc
+    let address: Option<std.sys.SocketAddr> = if c.options.transport is .SecureWebSocket && c.options.override_address(dc).is_none() {
+        .Some(c.link.renewal_address(dc, until) catch { cause => fail .Link { cause } })
+    } else { .None }
+    let fresh = open_until(c.options, dc, c.identity.testing, until, address)?
     errdefer telegore.net.Link.close(move fresh)
     let (session, renew_at) = temporary_session(mut fresh, c.identity.dc, c.identity.testing, c.trusted, c.options, c.identity.key, until)?
     c.exchange.rotated(session)

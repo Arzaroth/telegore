@@ -1,0 +1,9 @@
+Package {
+    name: "wss"
+    version: "0.1.0"
+    caps: [.Clock, .Net, .Random, .Fs, .Scheduler]
+    deps: [
+        Dep { name: "telegore", caps: [.Clock, .Net, .Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

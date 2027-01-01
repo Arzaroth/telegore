@@ -8,6 +8,7 @@ Each part knows only the ones below it.
 | `src/secret/` | agrees on peer keys and orders encrypted messages | only asks for random bytes |
 | `src/format/` | turns Markdown and HTML into Telegram's text and back | no |
 | `src/net/` | frames TCP and WebSocket traffic and handles obfuscation and MTProxy | yes |
+| `wss/` | optionally implements the TLS service for secure WebSocket | DNS, clock, random bytes and a DNS refresh thread |
 | `src/mtproto/` | agrees on keys, binds temporary ones, seals packets, tracks unanswered calls | only asks for random bytes |
 | `src/api/` | the types and methods of Telegram, generated | no |
 | `src/tl/` | writes and reads values as bytes | no |
@@ -20,8 +21,10 @@ It takes what arrived and the time, and gives back packets to send and the
 moment it next has something to do. That lets a test play hours of protocol in no
 time, and lets another program bring its own network.
 
-A program asks for `telegore.Network`, which is the network, polling, the clock and
-random bytes. The library never touches files, so what to do with an
+A program asks for `telegore.Network`, which includes networking, polling, the clock,
+random bytes and services for DNS and TLS. The default TLS layer refuses secure connections.
+The [optional provider](../features/calls.md#secure-websocket) takes roots from
+the application. The core never touches files, so what to do with an
 [identity](../glossary.md) is up to the program.
 
 The examples and benchmarks are packages of their own, since a program that depends on

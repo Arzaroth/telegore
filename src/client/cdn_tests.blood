@@ -56,7 +56,7 @@ priv fn nothing_after(end: u64) -> telegore.mtproto.Step { expect(telegore.api.u
 priv fn unsized() -> RemoteFile { RemoteFile { dc: 2, location: place([1]) } }
 
 test "a copy on the CDN is decrypted and checked" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(BLOCK_MAX + 100)
         let hidden = sealed(all, 0)
         let half = BLOCK_MAX / 2
@@ -69,7 +69,7 @@ test "a copy on the CDN is decrypted and checked" {
 }
 
 test "a copy that someone changed is thrown away" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let hidden = sealed(b"blood", 0)
         let changed = hidden.clone()
         changed[2] = changed[2] ^ 1
@@ -79,7 +79,7 @@ test "a copy that someone changed is thrown away" {
 }
 
 test "a copy without a hash is thrown away" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let none = expect(telegore.api.upload.GetCdnFileHashes { file_token: [1], offset: 0 }, Hashes { all: [] })
         let got = through_cdn([expect(ask_cdn(0), copy(b"blood"))], sent_to_cdn([]), [none], RemoteFile { dc: 2, location: place([1]) })?
         assert got.err() is .Some(.Unverified)
@@ -87,7 +87,7 @@ test "a copy without a hash is thrown away" {
 }
 
 test "the CDN gets a file it does not have yet, and a new key when it forgot the old one" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let hidden = sealed(b"blood", 0)
         let lost = std.bytes.Bytes.new()
         lost.push_u32_le(0u32.wrapping_sub(404))
@@ -99,7 +99,7 @@ test "the CDN gets a file it does not have yet, and a new key when it forgot the
 }
 
 test "a token that expired leads back to the original" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let original = expect(ask_block(place([1]), 0, BLOCK_MAX), block(b"blood"))
         let got = through_cdn([refused(400, "FILE_TOKEN_INVALID")], sent_to_cdn([]), [original], RemoteFile { dc: 2, location: place([1]) })?
         assert got is .Ok(bytes) && bytes == b"blood".to_vec()
@@ -107,7 +107,7 @@ test "a token that expired leads back to the original" {
 }
 
 test "the CDN cannot pass off the start of a file as the whole" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let hidden = sealed(b"bloodmoon", 0)
         let start = expect(ask_cdn(0), copy(hidden[..5]))
         let known = through_cdn([start.clone()], sent_to_cdn([hash_of(hidden[..5], 0), hash_of(hidden[5..], 5)]), [], unsized())?
@@ -124,7 +124,7 @@ test "the CDN cannot pass off the start of a file as the whole" {
 }
 
 test "the CDN has a connection of its own, even under the number of a data centre" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let near = telegore.api.NearestDc { country: "FR", this_dc: 4, nearest_dc: 4 }
         let hidden = sealed(b"blood", 0)
         let (user_port, user) = telegore.mtproto.play([welcome(), reply(near), reply(near)])?
@@ -142,7 +142,7 @@ test "the CDN has a connection of its own, even under the number of a data centr
 }
 
 test "the CDN needs a key that is listed for it" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, away) = telegore.mtproto.play([.HangUp])?
         defer { assert std.sys.Thread.join(move away).is_empty() }
         let steps: Vec<telegore.mtproto.Step> = [sent_to_cdn([])]
@@ -162,7 +162,7 @@ impl telegore.tl.Object for Hashes {
 }
 
 test "temporary keys bind only at home for a download from a CDN" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let hidden = sealed(b"blood", 0)
         let (port, away) = telegore.mtproto.play([expect(ask_cdn(0), copy(hidden))])?
         defer { assert std.sys.Thread.join(move away) == [HELLO] }

@@ -1,6 +1,8 @@
 namespace telegore.net
 
-bundle Wire = { std.sys.Net, std.sys.Poll, std.sys.Clock }
+layer SocketTest = { telegore.net.NoTls, telegore.net.NoLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live }
+
+bundle Wire = { Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
 
 priv fn far() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 1_000_000_000 }
 
@@ -18,7 +20,7 @@ priv fn begin() -> (Link, std.os.Fd) needs { Wire } fails { std.sys.IoError, Lin
 }
 
 test "packets are framed on the way out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { SocketTest, std.sys.Random.Live } {
         let (link, server) = begin()?
         defer std.sys.Net.close_quiet(move server)
         defer Link.close(move link)
@@ -30,7 +32,7 @@ test "packets are framed on the way out" {
 }
 
 test "packets are put together from pieces" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { SocketTest, std.sys.Random.Live } {
         let (link, server) = begin()?
         defer std.sys.Net.close_quiet(move server)
         defer Link.close(move link)
@@ -59,7 +61,7 @@ priv fn hang_up_after(move server: std.os.Fd, bytes: [u8]) needs { Wire } fails 
 }
 
 test "a server that gives up says why" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { SocketTest, std.sys.Random.Live } {
         assert failure([4u8, 0, 0, 0, 0x6c, 0xfe, 0xff, 0xff])? is .Some(.Transport { code }) && code == 404
         assert failure([4u8, 0, 0, 0, 0, 0, 0, 128])? is .Some(.Malformed)
         assert failure([4u8, 0, 0, 0, 1, 0, 0, 0])? is .Some(.Malformed)
@@ -69,7 +71,7 @@ test "a server that gives up says why" {
 }
 
 test "a port nobody listens on is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { SocketTest } {
         let refused = try { Link.close(Link.open(std.sys.SocketAddr.localhost(1))?) }
         assert refused.is_err()
     }
@@ -82,6 +84,7 @@ test "an expired deadline still yields the second buffered WebSocket packet" {
         defer Link.close(move link)
         link.ws.active = true
         for n in 1..3 {
+            if n == 2 { link.ws.input.push_bytes([0x89u8, 2, 104, 105]) }
             link.ws.input.push_bytes([0x82u8, 12, 8, 0, 0, 0])
             link.ws.input.push_u64_le(n)
         }
@@ -115,5 +118,51 @@ test "a peer that stops reading cannot stall a pong past the receive deadline" {
         assert stopped.err() is .Some(.Closed)
         assert end >= deadline && end - start < 2_000_000_000
         assert (try link.receive(0)).err() is .Some(.Closed)
+    }
+}
+
+test "secure WebSocket writes both handshake flights and closes stalled sessions" {
+    provide { Local } {
+        provide { Script(std.sys.SocketAddr.localhost(0), true) } {
+            for stall in [false, true] {
+                let (link, server) = begin()?
+                defer std.sys.Net.close_quiet(move server)
+                link.records.push(11)
+                if !stall { let _ = try std.sys.Net.send(server, [12u8]) }
+                let deadline = if stall { std.sys.Clock.now() + 50_000_000 } else { far() }
+                let result = try link.negotiate("venus.web.telegram.org", deadline)
+                Link.close(move link)
+                let bytes = std.bytes.Bytes.new()
+                while std.sys.Net.recv(server, mut bytes)? > 0 {}
+                if stall {
+                    assert result.err() is .Some(.Closed)
+                    assert bytes.view_of()[4..] == [10u8, 1, 2, 3]
+                } else {
+                    assert result.is_ok()
+                    assert bytes.view_of()[4..] == [10u8, 13, 1, 2, 3]
+                }
+            }
+        }
+    }
+}
+
+test "a pending DNS refresh survives a renewal timeout and supplies the next address" {
+    provide { Local, std.sys.Threads.Live } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        match std.sys.Thread.spawn((), { move _ =>
+            std.sys.Clock.sleep(std.time.nanos(100_000_000))
+            let answers: Vec<str> = ["bad", "127.0.0.1"]
+            answers
+        }) {
+            .Ok(job) => link.lookup.push_linear(move job)
+            .Err(_) => fail LinkError.Closed
+        }
+        assert (try link.renewal_address(2, std.sys.Clock.now() + 10_000_000)).err() is .Some(.Closed)
+        assert link.lookup.len_linear() == 1
+        assert link.renewal_address(2, far())? == std.sys.SocketAddr.localhost(443)
+        assert link.lookup.is_empty_linear()
+        assert (try link.renewal_address(2, far())).err() is .Some(.TlsUnavailable)
     }
 }

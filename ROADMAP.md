@@ -67,7 +67,7 @@ yardstick for complete.
       _Decided in [Obfuscated transport](brain/decisions/DEC-20261231-45f9b1-obfuscated-transport.md)._
 - [x] Plain WebSocket with the binary subprotocol.
       _Decided in [WebSocket](brain/decisions/DEC-20261231-919a6d-websocket.md)._
-- [ ] Secure WebSocket (WSS).
+- [x] [Secure WebSocket (WSS)](brain/decisions/DEC-20270101-61bab2-secure-websocket.md).
 
 ## 6 - Session keys
 

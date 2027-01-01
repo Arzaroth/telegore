@@ -2,15 +2,15 @@
 
 # telegore
 
-A Telegram client library in [Blood](https://github.com/anomalyco/blood), with no
-dependencies. It speaks MTProto itself, as a user or a bot, and has every type and
+A Telegram client library in [Blood](https://github.com/anomalyco/blood) with a
+dependency-free core. It speaks MTProto itself, as a user or a bot, and has every type and
 method of Telegram's API.
 
 **Status** Early. You can sign in by phone or QR code, run a bot, send albums,
 moderate groups and follow updates across restarts. The typed API covers layer 238.
 
 The 0.1.0 release uses direct TCP and long-lived keys. The development branch
-also supports obfuscated TCP, MTProxy, plain WebSocket and temporary keys.
+also supports obfuscated TCP, MTProxy, plain and secure WebSocket and temporary keys.
 The first [secret chat operations](brain/features/secret-chats.md) are experimental.
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
@@ -121,7 +121,13 @@ Keep the secret private. A proxy can observe your address and traffic patterns.
 Set `Options.transport` to `.WebSocket` for Telegram’s binary WebSocket transport
 over port 80. The HTTP upgrade is visible on the network. The MTProto exchange
 uses the same authentication and encryption as TCP. An explicit `address` keeps
-its port. This mode supports `ws://` only. It cannot connect to a `wss://` endpoint.
+its port. This mode supports `ws://` only.
+
+For `wss://` on the development branch, use `.SecureWebSocket` with
+[the optional TLS provider](brain/features/calls.md#secure-websocket).
+It verifies the data centre’s hostname and certificate before sending the
+upgrade. Blood’s TLS package is experimental and unaudited. A missing
+provider gives `TlsUnavailable`. There is no fallback to plain WebSocket.
 
 ## Temporary keys on the development branch
 

@@ -1,0 +1,111 @@
+namespace wss
+
+linear struct Slot {
+    id: [u8; 16]
+    conn: tls.Conn
+}
+
+priv fn lookup(slots: Vec<Slot>, id: [u8; 16]) -> u64 fails { telegore.net.LinkError } {
+    for i in 0..slots.len_linear() {
+        if std.crypto.ct_eq(slots.view_linear()[i].id, id) { return i }
+    }
+    fail .TlsFailed
+}
+
+priv fn finish(move slot: Slot) -> Vec<u8> needs { tls.Tls } {
+    let Slot { id: _, conn } = move slot
+    let out: Vec<u8> = []
+    let _ = tls.Tls.close_notify(move conn, mut out)
+    out
+}
+
+priv fn shutdown(move slots: std.sync.Mutex<Vec<Slot>>) needs { tls.Tls } {
+    let all = std.sync.Mutex.into_inner(move slots)
+    all.drain_with(|move s| { let _ = finish(move s) })
+}
+
+priv fn connect(mut slots: Vec<Slot>, host: str, roots: tls.TrustStore, random: Vec<u8>, now: std.time.Timestamp) -> [u8; 16] needs { tls.Tls } fails { telegore.net.LinkError } {
+    let id: [u8; 16] = [0; 16]
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if random.len() != 48 { fail .NoRandomness }
+    for i in 0..16 { id[i] = random[i] }
+    for i in 0..32 { seed[i] = random[16 + i] }
+    if (try lookup(slots, id)).is_ok() { fail .NoRandomness }
+    let server_name = tls.ServerName.parse(host) catch { _ => fail .TlsFailed }
+    let client = tls.Client.from_config(tls.ClientConfig { server_name, roots: roots.clone(), alpn: ["http/1.1"] })
+    defer tls.Client.close(move client)
+    let conn = client.open(seed, now) catch { _ => fail .TlsFailed }
+    slots.push_linear(Slot { id, conn: move conn })
+    id
+}
+
+pub layer Lookup: telegore.net.Lookup needs { std.sys.Dns, std.sys.Threads } {
+    fn resolve(host: str) -> std.sys.SocketAddr fails { telegore.net.LinkError } {
+        let answers = std.sys.Dns.resolve(host) catch { _ => fail .TlsFailed }
+        for ip in answers {
+            if (try std.sys.SocketAddr.parse_ip(ip, 443)) is .Ok(address) { return address }
+        }
+        fail .TlsFailed
+    }
+
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { telegore.net.LinkError } {
+        match std.sys.Thread.spawn(host.clone(), { move name => std.sys.Dns.resolve(name) ?? [] }) {
+            .Ok(job) => move job
+            .Err(_) => fail .TlsFailed
+        }
+    }
+}
+
+pub layer Provider(roots: tls.TrustStore): telegore.net.Tls needs { tls.Tls, std.sys.Clock, std.sys.Random } {
+    let slots: std.sync.Mutex<Vec<Slot>> = std.sync.Mutex.new(Vec.new_linear<Slot>())
+    defer shutdown(move slots)
+
+    fn start(host: str) -> [u8; 16] fails { telegore.net.LinkError } {
+        let random = std.sys.Random.bytes(48) catch { _ => fail .NoRandomness }
+        defer random.zeroize()
+        let now = std.sys.Clock.wall()
+        slots.with(|mut all| connect(mut all, host, roots, random, now)?)
+    }
+
+    fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { telegore.net.LinkError } {
+        slots.with(|mut all| {
+            let at = lookup(all, id)?
+            let status = tls.Tls.step(all.view_linear()[at].conn, mut input, mut reply) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            match status {
+                .NeedMore => false
+                .Established { .. } => true
+                _ => fail telegore.net.LinkError.TlsFailed
+            }
+        })
+    }
+
+    fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { telegore.net.LinkError } {
+        slots.with(|mut all| {
+            let at = lookup(all, id)?
+            let out: Vec<u8> = []
+            tls.Tls.seal(all.view_linear()[at].conn, data, mut out) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            out
+        })
+    }
+
+    fn read_record(id: [u8; 16], mut input: Vec<u8>, mut plain: Vec<u8>, mut reply: Vec<u8>) -> bool fails { telegore.net.LinkError } {
+        slots.with(|mut all| {
+            let at = lookup(all, id)?
+            let status = tls.Tls.open_record(all.view_linear()[at].conn, mut input, mut plain, mut reply) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            match status {
+                .NeedMore => false
+                .Handled | .Data => true
+                .PeerClosed => fail telegore.net.LinkError.Closed
+            }
+        })
+    }
+
+    fn close(id: [u8; 16]) -> Vec<u8> {
+        slots.with(|mut all| {
+            let at = lookup(all, id) catch { _ => return [] }
+            let slot = all.swap_remove(at) catch { _ => return [] }
+            finish(move slot)
+        })
+    }
+}

@@ -13,6 +13,8 @@ pub enum LinkError {
     Malformed
     NoRandomness
     InvalidProxy
+    TlsUnavailable
+    TlsFailed
 }
 
 /// A TCP connection carrying MTProto packets in the intermediate framing.
@@ -25,6 +27,10 @@ pub linear struct Link {
     priv padded: bool = false
     priv failed: bool = false
     priv ws: WebSocket
+    priv secure: Option<[u8; 16]> = .None
+    priv secure_address: Option<std.sys.SocketAddr> = .None
+    priv lookup: Vec<std.sys.Thread<Vec<str>>>
+    priv records: Vec<u8> = []
 }
 
 pub fn Link.open(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll } fails { LinkError } {
@@ -56,29 +62,35 @@ fn greeting(secret: [u8], dc: i32, padded: bool) -> (Vec<u8>, telegore.crypto.Ct
     (hello, outgoing, incoming)
 }
 
-pub fn Link.websocket(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
-    Link.websocket_until(address, std.u64.MAX)?
+pub fn Link.websocket(address: std.sys.SocketAddr) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Tls } fails { LinkError } {
+    Link.websocket_until(address, std.u64.MAX, .None, false)?
 }
 
-fn Link.websocket_until(address: std.sys.SocketAddr, until: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+fn Link.websocket_until(address: std.sys.SocketAddr, until: u64, host: Option<str>, testing: bool) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Tls } fails { LinkError } {
     let key = std.enc.base64_str(random(16)?, .Standard)
-    let request = upgrade_request(address, key)
+    let request = upgrade_request(host ?? address.text(), key, testing)
     let now = std.sys.Clock.now()
     if now >= until { fail .Closed }
-    let link = Link.start(dial(address, until - now)?, std.bytes.of_str(request))?
+    let link = Link.start(dial(address, until - now)?, [])?
     errdefer Link.close(move link)
     let deadline = std.num.min(until, std.sys.Clock.now() + CONNECT_LIMIT)
+    if host is .Some(name) {
+        link.negotiate(name, deadline)?
+        link.secure_address = .Some(address)
+    }
+    if std.sys.Clock.now() >= deadline { fail .Closed }
+    link.control(std.bytes.of_str(request), deadline)?
     let expected = expected_accept(key)
     loop {
-        if !link.ready(deadline)? { fail .Closed }
         let start = link.ws.input.len()
-        let got = std.sys.Net.recv_upto(link.fd, mut link.ws.input, HEADER_LIMIT - start) catch { cause => fail .Io { cause } }
-        if got == 0 { fail .Closed }
+        if !link.read_web(deadline)? { fail .Closed }
         if link.ws.upgraded(expected, start)? { break }
     }
     link.ws.goodbye = masked(8, [3u8, 232], random(4)?).into_vec()
     let (hello, outgoing, incoming) = greeting([], 0, false)?
-    link.write(masked(2, hello, random(4)?))?
+    let frame = masked(2, hello, random(4)?)
+    if std.sys.Clock.now() >= deadline { fail .Closed }
+    link.control(frame, deadline)?
     link.outgoing = .Some(outgoing)
     link.incoming = .Some(incoming)
     move link
@@ -102,20 +114,26 @@ priv fn Link.start(move fd: std.os.Fd, hello: [u8]) -> Link needs { std.sys.Net,
     let poller = std.sys.Poll.open() catch { cause => fail .Io { cause } }
     errdefer { let _ = try std.sys.Poll.close(mut poller) }
     std.sys.Poll.register_fd(mut poller, mine.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { cause => fail .Io { cause } }
-    std.sys.Net.send(mine, hello) catch { cause => fail .Io { cause } }
-    Link { fd: move mine, poller: move poller, received: std.bytes.Bytes.new(), ws: WebSocket { input: std.bytes.Bytes.new() } }
+    if !hello.is_empty() { std.sys.Net.send(mine, hello) catch { cause => fail .Io { cause } } }
+    Link { fd: move mine, poller: move poller, lookup: Vec.new_linear(), received: std.bytes.Bytes.new(), ws: WebSocket { input: std.bytes.Bytes.new() } }
 }
 
-pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll } {
-    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws } = move l
+pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll, Tls } {
+    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws, secure, secure_address: _, lookup, records: _ } = move l
     if !failed && ws.goodbye.len() > 0 && (try std.sys.Net.set_nonblocking(fd, true)).is_ok() {
-        let _ = try std.sys.Net.send(fd, ws.goodbye)
+        let frame = if secure is .Some(id) { Tls.seal(id, ws.goodbye) ?? [] } else { ws.goodbye }
+        if !frame.is_empty() { let _ = try std.sys.Net.send(fd, frame) }
+    }
+    if secure is .Some(id) {
+        let end = Tls.close(id)
+        if !failed && !end.is_empty() && (try std.sys.Net.set_nonblocking(fd, true)).is_ok() { let _ = try std.sys.Net.send(fd, end) }
     }
     let _ = try std.sys.Poll.close(mut poller)
     std.sys.Net.close_quiet(move fd)
+    lookup.drain_with(|move job| { let _ = std.sys.Thread.join(move job) })
 }
 
-pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random } fails { LinkError } {
+pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random, Tls } fails { LinkError } {
     if l.failed { fail .Closed }
     let extra = if l.padded { random(16)? } else { [] }
     let padding = if l.padded { (extra[0] & 15).to_u64() } else { 0 }
@@ -129,18 +147,19 @@ pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random 
     if l.ws.active { l.write(masked(2, framed, mask))? } else { l.write(framed)? }
 }
 
-fn Link.write(mut l: Link, framed: [u8]) needs { std.sys.Net } fails { LinkError } {
-    std.sys.Net.send(l.fd, framed) catch {
-        cause => {
-            l.failed = true
-            fail .Io { cause }
-        }
+fn Link.write(mut l: Link, framed: [u8]) needs { std.sys.Net, Tls } fails { LinkError } {
+    errdefer l.failed = true
+    if l.secure is .Some(id) {
+        let encrypted = Tls.seal(id, framed)?
+        std.sys.Net.send(l.fd, encrypted) catch { cause => fail .Io { cause } }
+        return
     }
+    std.sys.Net.send(l.fd, framed) catch { cause => fail .Io { cause } }
 }
 
 /// The next packet, or nothing if none is whole when the monotonic clock reads `deadline`.
 /// What did arrive is kept for the next call.
-pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Tls } fails { LinkError } {
     if l.failed { fail .Closed }
     loop {
         if l.packet()? is .Some(packet) { return .Some(packet) }
@@ -162,13 +181,11 @@ pub fn Link.receive(mut l: Link, deadline: u64) -> Option<std.bytes.Bytes> needs
     }
 }
 
-priv fn Link.read_frame(mut l: Link, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { LinkError } {
+priv fn Link.read_frame(mut l: Link, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Tls } fails { LinkError } {
     let start = l.received.len()
     match l.ws.step(mut l.received)? {
         .Incomplete => {
-            if !l.ready(deadline)? { return false }
-            let got = std.sys.Net.recv(l.fd, mut l.ws.input) catch { cause => fail .Io { cause } }
-            if got == 0 { fail .Closed }
+            return l.read_web(deadline)?
         }
         .Data => {
             let end = l.received.len()
@@ -184,7 +201,13 @@ priv fn Link.read_frame(mut l: Link, deadline: u64) -> bool needs { std.sys.Net,
     true
 }
 
-priv fn Link.control(mut l: Link, frame: std.bytes.Bytes, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+priv fn Link.control(mut l: Link, frame: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Tls } fails { LinkError } {
+    let encoded = l.encode_web(frame)?
+    l.transmit(move encoded, deadline)?
+}
+
+fn Link.transmit(mut l: Link, move bytes: Vec<u8>, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
+    let frame = std.bytes.Bytes.from_vec(move bytes)
     std.sys.Net.set_nonblocking(l.fd, true) catch { cause => fail .Io { cause } }
     let at: u64 = 0
     while at < frame.len() {

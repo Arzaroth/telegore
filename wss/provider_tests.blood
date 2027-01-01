@@ -1,0 +1,82 @@
+namespace wss
+
+priv layer LocalDns: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "venus.web.telegram.org" { return ["invalid", "127.0.0.1"] }
+        fail .NotFound { host: host.clone() }
+    }
+}
+
+priv fn validity() -> tls.CertValidity {
+    tls.CertValidity { not_before: std.time.Timestamp { ns: 1_577_836_800_000_000_000 }, not_after: std.time.Timestamp { ns: 2_524_608_000_000_000_000 } }
+}
+
+priv fn authority() -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority { common_name: "Local CA", key: [1; 32], serial: [3; 16], validity: validity() })?
+}
+
+priv fn local_server(ca: Vec<u8>, name: str) -> tls.Server needs { tls.Tls } fails { tls.CertWriteError, tls.ServerConfigError, tls.Error } {
+    let leaf = tls.cert_leaf_p256(name, validity(), ca, [1u8; 32], [2u8; 32], [4u8; 16])?
+    let identity = tls.ServerIdentity.from_pem(tls.cert_pem(leaf), tls.p256_pkcs8_pem([2u8; 32])?, [name.clone()])?
+    tls.Tls.open_server(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+}
+
+test "secure WebSocket adapter authenticates the hostname and protects records in both directions" {
+    let name = "venus.web.telegram.org"
+    let ca = authority()?
+    let roots = tls.TrustStore.new()
+    roots.insert_der(ca)?
+    provide { tls.Unaudited, LocalDns, std.sys.Threads.Live, Lookup, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
+        let lookup = telegore.net.Lookup.refresh(name)?
+        assert std.sys.Thread.join(move lookup).len() == 2
+        assert telegore.net.Lookup.resolve(name)? == std.sys.SocketAddr.localhost(443)
+        assert (try telegore.net.Lookup.resolve("not-found.example")).is_err()
+        let server = local_server(ca, name)?
+        defer tls.Tls.close_server(move server)
+        let peer = tls.Tls.accept(server, [7u8; 32])?
+        defer tls.Tls.close(move peer)
+        let id = telegore.net.Tls.start(name)?
+        defer { let _ = telegore.net.Tls.close(id) }
+        let rx: Vec<u8> = []
+        let tx: Vec<u8> = []
+        assert !telegore.net.Tls.handshake(id, mut rx, mut tx)?
+        assert tls.Tls.step(peer, mut tx, mut rx)? is .NeedMore
+        assert telegore.net.Tls.handshake(id, mut rx, mut tx)?
+        assert tls.Tls.step(peer, mut tx, mut rx)? is .ServerEstablished { .. }
+        let message = Vec.filled(32000, 127u8)
+        let record = telegore.net.Tls.seal(id, message)?
+        let plain: Vec<u8> = []
+        while !record.is_empty() { assert tls.Tls.open_record(peer, mut record, mut plain, mut rx)? is .Data }
+        assert plain == message
+        plain.clear()
+        tls.Tls.seal(peer, b"upgrade", mut rx)?
+        let partial = rx[..3].to_vec()
+        assert !telegore.net.Tls.read_record(id, mut partial, mut plain, mut tx)?
+        assert telegore.net.Tls.read_record(id, mut rx, mut plain, mut tx)?
+        assert plain.view_of() == b"upgrade"
+        let other = telegore.net.Tls.start(name)?
+        let _ = telegore.net.Tls.close(other)
+        assert (try telegore.net.Tls.seal(other, b"stale")).is_err()
+        assert !telegore.net.Tls.seal(id, b"still open")?.is_empty()
+    }
+}
+
+test "secure WebSocket adapter rejects a trusted certificate for another name" {
+    let ca = authority()?
+    let roots = tls.TrustStore.new()
+    roots.insert_der(ca)?
+    provide { tls.Unaudited, LocalDns, std.sys.Threads.Live, Lookup, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
+        let server = local_server(ca, "example.org")?
+        defer tls.Tls.close_server(move server)
+        let peer = tls.Tls.accept(server, [8u8; 32])?
+        defer tls.Tls.close(move peer)
+        let id = telegore.net.Tls.start("venus.web.telegram.org")?
+        defer { let _ = telegore.net.Tls.close(id) }
+        let rx: Vec<u8> = []
+        let tx: Vec<u8> = []
+        assert !telegore.net.Tls.handshake(id, mut rx, mut tx)?
+        assert tls.Tls.step(peer, mut tx, mut rx)? is .NeedMore
+        assert (try telegore.net.Tls.handshake(id, mut rx, mut tx)).err() is .Some(.TlsFailed)
+        assert (try telegore.net.Tls.seal(id, b"GET")).is_err()
+    }
+}
