@@ -5,7 +5,7 @@ const NS_PER_SECOND: u64 = 1_000_000_000
 const HANDSHAKES: u64 = 3
 const FOREVER: u64 = 1 << 62
 
-pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, telegore.net.Tls }
+pub bundle Network = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, telegore.net.Tls, telegore.net.Lookup }
 
 pub enum Transport {
     Tcp
@@ -274,9 +274,9 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64, connected: Opti
     }
     if o.transport is .SecureWebSocket {
         let .Some(host) = telegore.net.web_host(dc) else { fail .NoSuchCentre { dc } }
-        let address = if connected is .Some(previous) { previous }
-        else if o.override_address(dc) is .Some(custom) { custom } else {
-            telegore.net.Tls.resolve(host) catch { cause => fail .Link { cause } }
+        let address = if o.override_address(dc) is .Some(custom) { custom }
+        else if connected is .Some(previous) { previous } else {
+            telegore.net.Lookup.resolve(host) catch { cause => fail .Link { cause } }
         }
         return telegore.net.Link.websocket_until(address, deadline, .Some(host), testing) catch { cause => fail .Link { cause } }
     }
@@ -290,7 +290,7 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64, connected: Opti
     telegore.net.Link.open_for(address, budget) catch { cause => fail .Link { cause } }
 }
 
-priv fn Options.override_address(o: Options, dc: i32) -> Option<std.sys.SocketAddr> {
+fn Options.override_address(o: Options, dc: i32) -> Option<std.sys.SocketAddr> {
     for centre in o.centres {
         if centre.dc == dc { return .Some(centre.address) }
     }

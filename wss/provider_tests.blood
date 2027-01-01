@@ -1,5 +1,12 @@
 namespace wss
 
+priv layer LocalDns: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "venus.web.telegram.org" { return ["invalid", "127.0.0.1"] }
+        fail .NotFound { host: host.clone() }
+    }
+}
+
 priv fn validity() -> tls.CertValidity {
     tls.CertValidity { not_before: std.time.Timestamp { ns: 1_577_836_800_000_000_000 }, not_after: std.time.Timestamp { ns: 2_524_608_000_000_000_000 } }
 }
@@ -19,10 +26,9 @@ test "secure WebSocket adapter authenticates the hostname and protects records i
     let ca = authority()?
     let roots = tls.TrustStore.new()
     roots.insert_der(ca)?
-    provide { tls.Unaudited, std.sys.Dns.Memory, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
-        std.sys.DnsTable.set(name, ["invalid", "127.0.0.1"])
-        assert telegore.net.Tls.resolve(name)? == std.sys.SocketAddr.localhost(443)
-        assert (try telegore.net.Tls.resolve("not-found.example")).is_err()
+    provide { tls.Unaudited, LocalDns, std.sys.Threads.Live, Lookup, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
+        assert telegore.net.Lookup.resolve(name)? == std.sys.SocketAddr.localhost(443)
+        assert (try telegore.net.Lookup.resolve("not-found.example")).is_err()
         let server = local_server(ca, name)?
         defer tls.Tls.close_server(move server)
         let peer = tls.Tls.accept(server, [7u8; 32])?
@@ -57,7 +63,7 @@ test "secure WebSocket adapter rejects a trusted certificate for another name" {
     let ca = authority()?
     let roots = tls.TrustStore.new()
     roots.insert_der(ca)?
-    provide { tls.Unaudited, std.sys.Dns.Memory, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
+    provide { tls.Unaudited, LocalDns, std.sys.Threads.Live, Lookup, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
         let server = local_server(ca, "example.org")?
         defer tls.Tls.close_server(move server)
         let peer = tls.Tls.accept(server, [8u8; 32])?

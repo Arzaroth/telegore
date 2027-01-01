@@ -1,7 +1,16 @@
 namespace telegore.net
 
-pub shareable service Tls default NoTls {
+pub shareable service Lookup default NoLookup {
     fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError }
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { LinkError }
+}
+
+pub layer NoLookup: Lookup {
+    fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } { fail .TlsUnavailable }
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { LinkError } { fail .TlsUnavailable }
+}
+
+pub shareable service Tls default NoTls {
     fn start(host: str) -> [u8; 16] fails { LinkError }
     fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError }
     fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError }
@@ -10,7 +19,6 @@ pub shareable service Tls default NoTls {
 }
 
 pub layer NoTls: Tls {
-    fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } { fail .TlsUnavailable }
     fn start(host: str) -> [u8; 16] fails { LinkError } { fail .TlsUnavailable }
     fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { LinkError } { fail .TlsUnavailable }
     fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { LinkError } { fail .TlsUnavailable }
@@ -79,4 +87,27 @@ fn Link.read_web(mut l: Link, deadline: u64) -> bool needs { std.sys.Net, std.sy
 fn Link.encode_web(l: Link, data: [u8]) -> Vec<u8> needs { Tls } fails { LinkError } {
     if l.secure is .Some(id) { return Tls.seal(id, data)? }
     data.to_vec()
+}
+
+fn Link.renewal_address(mut l: Link, dc: i32, deadline: u64) -> std.sys.SocketAddr needs { Lookup, std.sys.Clock } fails { LinkError } {
+    if std.sys.Clock.now() >= deadline { fail .Closed }
+    if l.secure_address.take() is .Some(previous) { return previous }
+    let .Some(host) = web_host(dc) else { fail .TlsFailed }
+    let job = match move l.lookup.try_pop() {
+        .Some(pending) => move pending
+        .None => Lookup.refresh(host)?
+    }
+    while !job.is_finished() {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            l.lookup.push_linear(move job)
+            fail .Closed
+        }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(deadline - now, 2_000_000)))
+    }
+    let answers = std.sys.Thread.join(move job)
+    for ip in answers {
+        if (try std.sys.SocketAddr.parse_ip(ip, 443)) is .Ok(address) { return address }
+    }
+    fail .TlsFailed
 }

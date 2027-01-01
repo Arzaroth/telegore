@@ -40,10 +40,7 @@ priv fn connect(mut slots: Vec<Slot>, host: str, roots: tls.TrustStore, random: 
     id
 }
 
-pub layer Provider(roots: tls.TrustStore): telegore.net.Tls needs { tls.Tls, std.sys.Dns, std.sys.Clock, std.sys.Random } {
-    let slots: std.sync.Mutex<Vec<Slot>> = std.sync.Mutex.new(Vec.new_linear<Slot>())
-    defer shutdown(move slots)
-
+pub layer Lookup: telegore.net.Lookup needs { std.sys.Dns, std.sys.Threads } {
     fn resolve(host: str) -> std.sys.SocketAddr fails { telegore.net.LinkError } {
         let answers = std.sys.Dns.resolve(host) catch { _ => fail .TlsFailed }
         for ip in answers {
@@ -51,6 +48,18 @@ pub layer Provider(roots: tls.TrustStore): telegore.net.Tls needs { tls.Tls, std
         }
         fail .TlsFailed
     }
+
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { telegore.net.LinkError } {
+        match std.sys.Thread.spawn(host.clone(), { move name => std.sys.Dns.resolve(name) ?? [] }) {
+            .Ok(job) => move job
+            .Err(_) => fail .TlsFailed
+        }
+    }
+}
+
+pub layer Provider(roots: tls.TrustStore): telegore.net.Tls needs { tls.Tls, std.sys.Clock, std.sys.Random } {
+    let slots: std.sync.Mutex<Vec<Slot>> = std.sync.Mutex.new(Vec.new_linear<Slot>())
+    defer shutdown(move slots)
 
     fn start(host: str) -> [u8; 16] fails { telegore.net.LinkError } {
         let random = std.sys.Random.bytes(48) catch { _ => fail .NoRandomness }

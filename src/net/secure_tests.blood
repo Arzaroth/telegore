@@ -1,7 +1,8 @@
 namespace telegore.net
 
-layer Script(address: std.sys.SocketAddr, flights: bool): Tls {
+layer Script(address: std.sys.SocketAddr, flights: bool): Tls, Lookup {
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { LinkError } { fail .TlsFailed }
     fn resolve(host: str) -> std.sys.SocketAddr fails { LinkError } {
         if host != "venus.web.telegram.org" { fail .TlsFailed }
         if count.fetch_add(1, .Relaxed) != 0 { fail .TlsFailed }

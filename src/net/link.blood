@@ -29,6 +29,7 @@ pub linear struct Link {
     priv ws: WebSocket
     priv secure: Option<[u8; 16]> = .None
     priv secure_address: Option<std.sys.SocketAddr> = .None
+    priv lookup: Vec<std.sys.Thread<Vec<str>>>
     priv records: Vec<u8> = []
 }
 
@@ -87,7 +88,9 @@ fn Link.websocket_until(address: std.sys.SocketAddr, until: u64, host: Option<st
     }
     link.ws.goodbye = masked(8, [3u8, 232], random(4)?).into_vec()
     let (hello, outgoing, incoming) = greeting([], 0, false)?
-    link.control(masked(2, hello, random(4)?), deadline)?
+    let frame = masked(2, hello, random(4)?)
+    if std.sys.Clock.now() >= deadline { fail .Closed }
+    link.control(frame, deadline)?
     link.outgoing = .Some(outgoing)
     link.incoming = .Some(incoming)
     move link
@@ -112,11 +115,11 @@ priv fn Link.start(move fd: std.os.Fd, hello: [u8]) -> Link needs { std.sys.Net,
     errdefer { let _ = try std.sys.Poll.close(mut poller) }
     std.sys.Poll.register_fd(mut poller, mine.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { cause => fail .Io { cause } }
     if !hello.is_empty() { std.sys.Net.send(mine, hello) catch { cause => fail .Io { cause } } }
-    Link { fd: move mine, poller: move poller, received: std.bytes.Bytes.new(), ws: WebSocket { input: std.bytes.Bytes.new() } }
+    Link { fd: move mine, poller: move poller, lookup: Vec.new_linear(), received: std.bytes.Bytes.new(), ws: WebSocket { input: std.bytes.Bytes.new() } }
 }
 
 pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll, Tls } {
-    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws, secure, secure_address: _, records: _ } = move l
+    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws, secure, secure_address: _, lookup, records: _ } = move l
     if !failed && ws.goodbye.len() > 0 && (try std.sys.Net.set_nonblocking(fd, true)).is_ok() {
         let frame = if secure is .Some(id) { Tls.seal(id, ws.goodbye) ?? [] } else { ws.goodbye }
         if !frame.is_empty() { let _ = try std.sys.Net.send(fd, frame) }
@@ -127,6 +130,7 @@ pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll, Tls } {
     }
     let _ = try std.sys.Poll.close(mut poller)
     std.sys.Net.close_quiet(move fd)
+    lookup.drain_with(|move job| { let _ = std.sys.Thread.join(move job) })
 }
 
 pub fn Link.send(mut l: Link, packet: [u8]) needs { std.sys.Net, std.sys.Random, Tls } fails { LinkError } {
