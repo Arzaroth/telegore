@@ -260,10 +260,10 @@ fn Client.move_to(mut c: Client, dc: i32) needs { Network } fails { Error } {
 }
 
 fn open(o: Options, dc: i32, testing: bool) -> telegore.net.Link needs { Network } fails { Error } {
-    open_until(o, dc, testing, FOREVER)?
+    open_until(o, dc, testing, FOREVER, .None)?
 }
 
-fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net.Link needs { Network } fails { Error } {
+fn open_until(o: Options, dc: i32, testing: bool, deadline: u64, connected: Option<std.sys.SocketAddr>) -> telegore.net.Link needs { Network } fails { Error } {
     let now = std.sys.Clock.now()
     if now >= deadline { fail .TimedOut }
     let budget = deadline - now
@@ -274,7 +274,8 @@ fn open_until(o: Options, dc: i32, testing: bool, deadline: u64) -> telegore.net
     }
     if o.transport is .SecureWebSocket {
         let .Some(host) = telegore.net.web_host(dc) else { fail .NoSuchCentre { dc } }
-        let address = if o.override_address(dc) is .Some(custom) { custom } else {
+        let address = if connected is .Some(previous) { previous }
+        else if o.override_address(dc) is .Some(custom) { custom } else {
             telegore.net.Tls.resolve(host) catch { cause => fail .Link { cause } }
         }
         return telegore.net.Link.websocket_until(address, deadline, .Some(host), testing) catch { cause => fail .Link { cause } }

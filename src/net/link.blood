@@ -28,6 +28,7 @@ pub linear struct Link {
     priv failed: bool = false
     priv ws: WebSocket
     priv secure: Option<[u8; 16]> = .None
+    priv secure_address: Option<std.sys.SocketAddr> = .None
     priv records: Vec<u8> = []
 }
 
@@ -72,7 +73,11 @@ fn Link.websocket_until(address: std.sys.SocketAddr, until: u64, host: Option<st
     let link = Link.start(dial(address, until - now)?, [])?
     errdefer Link.close(move link)
     let deadline = std.num.min(until, std.sys.Clock.now() + CONNECT_LIMIT)
-    if host is .Some(name) { link.negotiate(name, deadline)? }
+    if host is .Some(name) {
+        link.negotiate(name, deadline)?
+        link.secure_address = .Some(address)
+    }
+    if std.sys.Clock.now() >= deadline { fail .Closed }
     link.control(std.bytes.of_str(request), deadline)?
     let expected = expected_accept(key)
     loop {
@@ -111,7 +116,7 @@ priv fn Link.start(move fd: std.os.Fd, hello: [u8]) -> Link needs { std.sys.Net,
 }
 
 pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll, Tls } {
-    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws, secure, records: _ } = move l
+    let Link { fd, poller, received: _, outgoing: _, incoming: _, padded: _, failed, ws, secure, secure_address: _, records: _ } = move l
     if !failed && ws.goodbye.len() > 0 && (try std.sys.Net.set_nonblocking(fd, true)).is_ok() {
         let frame = if secure is .Some(id) { Tls.seal(id, ws.goodbye) ?? [] } else { ws.goodbye }
         if !frame.is_empty() { let _ = try std.sys.Net.send(fd, frame) }
@@ -198,7 +203,6 @@ priv fn Link.control(mut l: Link, frame: [u8], deadline: u64) needs { std.sys.Ne
 }
 
 fn Link.transmit(mut l: Link, move bytes: Vec<u8>, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { LinkError } {
-    if std.sys.Clock.now() >= deadline { fail .Closed }
     let frame = std.bytes.Bytes.from_vec(move bytes)
     std.sys.Net.set_nonblocking(l.fd, true) catch { cause => fail .Io { cause } }
     let at: u64 = 0
