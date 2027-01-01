@@ -145,3 +145,24 @@ test "secure WebSocket writes both handshake flights and closes stalled sessions
         }
     }
 }
+
+test "a pending DNS refresh survives a renewal timeout and supplies the next address" {
+    provide { Local, std.sys.Threads.Live } {
+        let (link, server) = begin()?
+        defer std.sys.Net.close_quiet(move server)
+        defer Link.close(move link)
+        match std.sys.Thread.spawn((), { move _ =>
+            std.sys.Clock.sleep(std.time.nanos(100_000_000))
+            let answers: Vec<str> = ["bad", "127.0.0.1"]
+            answers
+        }) {
+            .Ok(job) => link.lookup.push_linear(move job)
+            .Err(_) => fail LinkError.Closed
+        }
+        assert (try link.renewal_address(2, std.sys.Clock.now() + 10_000_000)).err() is .Some(.Closed)
+        assert link.lookup.len_linear() == 1
+        assert link.renewal_address(2, far())? == std.sys.SocketAddr.localhost(443)
+        assert link.lookup.is_empty_linear()
+        assert (try link.renewal_address(2, far())).err() is .Some(.TlsUnavailable)
+    }
+}

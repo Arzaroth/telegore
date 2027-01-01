@@ -218,10 +218,12 @@ test "secure WebSocket reuses the established destination under a renewal deadli
                 defer telegore.Client.close(move client)
                 client.options.temporary_keys = true
                 client.renew_at = 0
+                let first = try client.renew_if_due(std.sys.Clock.now() + 100_000_000)
+                assert first.err() is .Some(.Link { cause: .Closed })
                 let _ = client.renew_if_due(std.sys.Clock.now() + 100_000_000)?
             }
         }
         let _ = std.sys.Thread.join(move thread)
-        assert result.err() is .Some(.Link { cause: .Closed })
+        assert result.err() is .Some(.Link { cause: .TlsFailed })
     }
 }

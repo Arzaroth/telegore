@@ -81,3 +81,26 @@ test "secure WebSocket rejects missing TLS and unknown data centres" {
         assert Tls.close(id).is_empty()
     }
 }
+
+priv layer SlowGreeting: std.sys.Random needs { std.sys.Random, std.sys.Clock } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        if n == 64 { std.sys.Clock.sleep(std.time.nanos(250_000_000)) }
+        std.sys.Random.bytes(n)?
+    }
+}
+
+test "a WebSocket greeting cannot start after the upgrade deadline" {
+    provide { Local, std.sys.Threads.Live } {
+        let (address, thread) = web_server(false)?
+        let result = try {
+            provide { SlowGreeting } {
+                let deadline = std.sys.Clock.now() + 200_000_000
+                Link.close(Link.websocket_until(address, deadline, .None, false)?)
+            }
+        }
+        let seen = std.sys.Thread.join(move thread)
+        assert result.err() is .Some(.Closed)
+        assert seen.len() >= 12 && seen.view_of()[seen.len() - 12..seen.len() - 8] == b"\r\n\r\n"
+        assert seen[seen.len() - 8] == 0x88
+    }
+}

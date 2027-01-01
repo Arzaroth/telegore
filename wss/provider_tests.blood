@@ -27,6 +27,8 @@ test "secure WebSocket adapter authenticates the hostname and protects records i
     let roots = tls.TrustStore.new()
     roots.insert_der(ca)?
     provide { tls.Unaudited, LocalDns, std.sys.Threads.Live, Lookup, std.sys.Clock.Live, std.sys.Random.Live, Provider(roots) } {
+        let lookup = telegore.net.Lookup.refresh(name)?
+        assert std.sys.Thread.join(move lookup).len() == 2
         assert telegore.net.Lookup.resolve(name)? == std.sys.SocketAddr.localhost(443)
         assert (try telegore.net.Lookup.resolve("not-found.example")).is_err()
         let server = local_server(ca, name)?
