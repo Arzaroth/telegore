@@ -1,8 +1,6 @@
 # Secret chats
 
-This is an experimental interface for new MTProto 2.0 chats. Encrypted
-attachments are still on the [roadmap](../../ROADMAP.md).
-Use a test account.
+This is an experimental interface for new MTProto 2.0 chats. Use a test account.
 
 ## Start a chat
 
@@ -35,11 +33,58 @@ keeping the exact call for retries.
 
 Pass the message in a `NewEncryptedMessage` update to `chat.receive(message)`.
 A duplicate gives `None`. Plain text gives its authenticated random id, lifetime and
-text. A layer announcement reports the peer's layer. Flagged messages, including
+text. A layer announcement reports the peer's layer. Files give an attachment and the authenticated inner bytes. Other flagged messages, including
 silent messages and those that suppress previews, keep their flags in `Other`.
 These and other supported envelopes
 give the authenticated inner bytes for the application to interpret using the
 [secret chat schema](https://core.telegram.org/schema/end-to-end).
+
+## Encrypted attachments
+
+Upload before preparing the message. For example, with the file in memory,
+prepare a document with a caption and no expiry.
+
+```blood
+let upload = client.upload_secret(bytes)?
+let call = chat.file(move upload, .Document { name: "notes.txt", mime: "text/plain" }, "Draft", 0)?
+```
+
+[Save the chat](#resume-after-a-restart) and record the pending random id
+before sending the call. Then confirm the result and save again.
+
+```blood
+let answer = client.call(call)?
+chat.confirm_file(call.random_id, answer)?
+```
+
+A retry uses the original encrypted packet. Before confirmation it refers
+to the temporary upload, which Telegram can expire. After confirmation it
+refers to the server's file id and access hash. Confirm file replays too.
+Use `telegore.secret.Uploaded.close(move upload)` to abandon an unused upload.
+
+- For large files start with `telegore.SecretUpload.new(size)`. Supply the
+  exact number of plaintext bytes, from 1 through 4 GiB. Photos, audio and
+  video use a signed 32-bit size. The account may have a lower limit.
+  Use `upload.push(mut client, chunk)` as often as needed. Finish with
+  `telegore.SecretUpload.finish(move upload, mut client)` or cancel with
+  `telegore.SecretUpload.stop(move upload, mut client)`.
+- A received `File` includes the message text, lifetime and attachment.
+  Inspect `attachment.media()`, `attachment.caption()` and `attachment.size()`.
+  Audio carries the caption in the message text. To reuse a file, prepare
+  `chat.forward_file(attachment, caption, ttl)`. This shares its key and
+  file reference with the recipient.
+- Read a small file with `client.download_secret(attachment, limit)`. The
+  limit is the maximum plaintext size in bytes. For a stream, start with
+  `telegore.SecretDownload.new(attachment)`. Call `download.next(mut client)`
+  until it returns `None`. Always call
+  `telegore.SecretDownload.stop(move download, mut client)` when done.
+
+Treat the attachment and the raw message body as secrets. The message
+authenticates the key, IV and file description. Telegram's 32-bit file
+fingerprint checks the key and IV. AES-IGE does **not** authenticate the
+file contents. Choose a safe local filename and verify the bytes independently
+before trusting them. Malformed file references can give `BadFile` before
+the incoming sequence advances.
 
 ## Rotate the key
 
@@ -78,10 +123,10 @@ the typed action. Apply these actions in order. The application tracks the
 default lifetime, passes it to `text`, starts timers and erases expired
 or deleted content, including saved calls and copies already queued for retry.
 
-When deleting outgoing text, prepare the deletion even if the original is
+When deleting outgoing text or files, prepare the deletion even if the original is
 still outstanding. A deletion or history flush removes the corresponding
-text packets from the replay cache. The chat prepares an encrypted
-replacement deletion alongside each outgoing text so replay still works
+text and file packets from the replay cache. The chat prepares an encrypted
+replacement deletion alongside each text or file so replay still works
 after the old key is erased. On a subsequent request for one of
 these positions, the chat sends a deletion using the original id and
 counters. Keep the new deletion call too, in case the peer got the original.
@@ -91,7 +136,7 @@ counters. Keep the new deletion call too, in case the peer got the original.
 For every received packet, including a `Gap`, follow these steps.
 
 1. Repeatedly call `chat.next_resend()` until it gives `None`. Send the
-   call from each `Text` or `Service` replay through `client.call`.
+   call from each `Text`, `File` or `Service` replay through `client.call`.
    Keep that exact call until it succeeds. This works even if both peers
    detect gaps. An incoming `Resend` event is informational. The chat
    has already scheduled the requested calls.
@@ -171,6 +216,9 @@ is lost, discard the chat and negotiate a new one.
 
 The [snapshot format](../decisions/DEC-20261231-b3bd82-secret-state.md)
 authenticates the version, stage, account, chat and revision with AES-GCM.
+A chat with unacknowledged or buffered files uses version 2. Other records
+still use version 1. Both versions can be restored by this reader. The
+snapshot excludes file contents and partially transferred uploads.
 A wrong key, altered bytes or a mismatched slot gives `BadSnapshot`.
 Replaying the old slot with the old bytes will still work. Keep revisions
 in trusted storage and exclude old snapshots from backups. Protect and
@@ -192,6 +240,9 @@ draws a fresh 96-bit nonce for every save. Rotate the storage key before
 - [Saved chat](../../src/secret/state.blood)
 - [Saved queues](../../src/secret/queue_state.blood)
 - [Saved rotation](../../src/secret/rotation_state.blood)
+- [Encrypted files](../decisions/DEC-20261231-a45617-secret-files.md)
+- [File transfers](../../src/client/secret_files.blood)
+- [File messages](../../src/secret/send_file.blood)
 - [Message order](../../src/secret/messages.blood)
 - [Optional fields](../../src/secret/fields.blood)
 - [Packet protection](../../src/secret/packet.blood)

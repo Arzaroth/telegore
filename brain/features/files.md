@@ -3,6 +3,15 @@
 The library never opens a file. A program pushes the bytes it has and takes the ones it
 gets, so they can come from a disk, a socket or memory.
 
+## Encrypted attachments
+
+For a [secret chat](secret-chats.md#encrypted-attachments), use
+`SecretUpload` with the exact plaintext size. It encrypts the data before
+passing it to `Upload`. Use `SecretDownload` for sequential reads. Each
+block needs the preceding block's encryption state. Keep filenames and
+content from the peer out of trusted paths and treat downloaded bytes as
+untrusted input.
+
 ## Up
 
 `Upload` takes pieces of any size and sends parts of 512 KiB, with

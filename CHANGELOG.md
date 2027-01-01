@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Send and receive documents, photos, video and audio in experimental
+  secret chats. `Incoming` and `Replay` gain a `File` variant. Use
+  `Chat.confirm_file` after sending. Snapshots with queued files require
+  the new reader. The file fingerprint does not authenticate content.
+
 - Save pending requests, acceptances and active secret chats as encrypted
   snapshots. Restore queues and in-progress key exchanges after a restart.
   The application supplies a storage key and tracks the latest revision.
