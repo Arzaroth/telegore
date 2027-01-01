@@ -29,7 +29,7 @@ pub struct Options {
     pub dc: i32 = 2
     pub device: str = "telegore"
     pub system: str = "Blood"
-    pub version: str = "0.1.0"
+    pub version: str = "0.2.0"
     pub language: str = "en"
     pub timeout_seconds: u64 = 30
     /// When Telegram asks to wait at most this long, wait and try again instead of failing.
