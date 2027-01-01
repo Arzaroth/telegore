@@ -9,9 +9,9 @@ method of Telegram's API.
 **Status** Early. You can sign in by phone or QR code, run a bot, send albums,
 moderate groups and follow updates across restarts. The typed API covers layer 238.
 
-The 0.1.0 release uses direct TCP and long-lived keys. The development branch
-also supports obfuscated TCP, MTProxy, plain and secure WebSocket and temporary keys.
-The first [secret chat operations](brain/features/secret-chats.md) are experimental.
+Version 0.2.0 defaults to direct TCP and long-lived keys. You can also use
+obfuscated TCP, MTProxy, plain or secure WebSocket and temporary keys.
+[Secret chats](brain/features/secret-chats.md) are experimental.
 
 Nobody has audited it, and the hashes and random bytes come from Blood's standard
 library, which nobody has audited either. Try it with an account you can lose.
@@ -19,7 +19,7 @@ library, which nobody has audited either. Try it with an account you can lose.
 ## Use
 
 ```sh
-blood pkg add https://github.com/Arzaroth/telegore.git --tag=v0.1.0 --caps=.Clock,.Net,.Random
+blood pkg add https://github.com/Arzaroth/telegore.git --tag=v0.2.0 --caps=.Clock,.Net,.Random
 ```
 
 ```blood
@@ -100,7 +100,7 @@ loop {
 - `client.identity()` is what to keep to come back later. Store it like a password:
   whoever has it has the account.
 
-## Transports on the development branch
+## Transports
 
 Direct TCP is the default. Set `Options.transport` to `.Obfuscated` to use
 Telegram’s obfuscated TCP transport. To route every connection through MTProxy,
@@ -123,13 +123,13 @@ over port 80. The HTTP upgrade is visible on the network. The MTProto exchange
 uses the same authentication and encryption as TCP. An explicit `address` keeps
 its port. This mode supports `ws://` only.
 
-For `wss://` on the development branch, use `.SecureWebSocket` with
+For `wss://`, use `.SecureWebSocket` with
 [the optional TLS provider](brain/features/calls.md#secure-websocket).
 It verifies the data centre’s hostname and certificate before sending the
 upgrade. Blood’s TLS package is experimental and unaudited. A missing
 provider gives `TlsUnavailable`. There is no fallback to plain WebSocket.
 
-## Temporary keys on the development branch
+## Temporary keys
 
 Set `Options.temporary_keys` to `true` when connecting, including when restoring
 an identity. The client binds a fresh key for each account data centre before
@@ -141,7 +141,7 @@ If a call returns `KeyExpired`, Telegram may already have carried it out.
 Check its effect before trying again. A new session cannot deduplicate a call
 from the old one.
 
-## Secret chats on the development branch
+## Secret chats
 
 The client can request or accept a chat and exchange encrypted text with a
 modern peer. [Service actions and gap recovery](brain/features/secret-chats.md)

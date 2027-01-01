@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0 - 2027-01-01
+
+Direct TCP and long-lived keys remain the defaults. This release adds
+transport options, temporary keys and experimental secret chats. Telegore
+and the optional TLS provider are unaudited.
+
 - Select `.SecureWebSocket` with the optional Blood TLS 1.3 provider.
   `telegore.Network` now includes `telegore.net.Tls` and `telegore.net.Lookup`.
   Tests can provide `telegore.net.NoTls` and `telegore.net.NoLookup` for

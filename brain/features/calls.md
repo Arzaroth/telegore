@@ -38,8 +38,8 @@ reads and writes. The client must reconnect before sending again.
 
 ## Secure WebSocket
 
-Use the development version of Telegore. Version 0.1.0 predates this
-transport. The core has no TLS dependency. Its default `telegore.net.NoTls`
+Secure WebSocket requires Telegore 0.2.0 or later. The core has no TLS
+dependency. Its default `telegore.net.NoTls`
 layer returns `TlsUnavailable` for this route. Programs using the other
 transports can keep `needs { telegore.Network }` on `main`. Tests that
 supply network services explicitly can use `telegore.net.NoTls` and
