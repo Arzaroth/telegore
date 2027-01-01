@@ -30,7 +30,7 @@ priv fn ask_nearest(port: u16) -> telegore.api.NearestDc needs { Network } fails
 }
 
 test "a call gets its typed reply, introduced on the way" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, seen) = once([answer(2)])?
         assert got is .Ok(reply) && reply == nearest(2)
         assert seen == [HELLO]
@@ -38,14 +38,14 @@ test "a call gets its typed reply, introduced on the way" {
 }
 
 test "a refusal is an error with its reason" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, _) = once([.Refuse { code: 401, reason: "AUTH_KEY_UNREGISTERED" }])?
         assert got.err() is .Some(.Refused { code, reason }) && code == 401 && reason == "AUTH_KEY_UNREGISTERED"
     }
 }
 
 test "a dropped connection is replaced and the call sent again" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, seen) = once([.HangUp, answer(3)])?
         assert got is .Ok(reply) && reply.this_dc == 3
         assert seen == [HELLO, HELLO]
@@ -53,28 +53,28 @@ test "a dropped connection is replaced and the call sent again" {
 }
 
 test "a short wait is waited out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, seen) = once([.Refuse { code: 420, reason: "FLOOD_WAIT_0" }, answer(2)])?
         assert got.is_ok() && seen.len() == 2
     }
 }
 
 test "silence ends in a timeout" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, _) = once([.Ignore, .Ignore])?
         assert got.err() is .Some(.TimedOut)
     }
 }
 
 test "a server that names an error is believed" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, _) = once([.Raw { bytes: [0x6c, 0xfe, 0xff, 0xff] }])?
         assert got.err() is .Some(.Link { cause: .Transport { code } }) && code == 404
     }
 }
 
 test "a packet or reply that makes no sense is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (garbage, _) = once([.Raw { bytes: Vec.filled(64, 1) }])?
         assert garbage.err() is .Some(.Exchange { .. })
         let (wrong, _) = once([.Answer { body: [1, 2, 3, 4] }])?
@@ -83,7 +83,7 @@ test "a packet or reply that makes no sense is an error" {
 }
 
 test "what is said while a call waits is confirmed before the reply" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let update = telegore.tl.encode(telegore.api.Updates.TooLong)
         let (got, _) = once([.Tell { update: update.clone(), body: update }])?
         assert got.err() is .Some(.Unreadable { .. })
@@ -91,7 +91,7 @@ test "what is said while a call waits is confirmed before the reply" {
 }
 
 test "without tries to reconnect the first break is final" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([.HangUp])?
         let mine = options(port)
         mine.reconnects = 0
@@ -106,7 +106,7 @@ test "without tries to reconnect the first break is final" {
 }
 
 test "a server that stays away is given up on" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (got, _) = once([.HangUp])?
         assert got.err() is .Some(.Link { .. })
     }
@@ -123,7 +123,7 @@ priv fn meet(port: u16) -> (Identity, i32) needs { Network } fails { Error } {
 }
 
 test "a newcomer agrees on a key and can come back with it" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([answer(2)])?
         let got = try { meet(port)? }
         let _ = std.sys.Thread.join(move server)
@@ -132,7 +132,7 @@ test "a newcomer agrees on a key and can come back with it" {
 }
 
 test "a server whose key is unknown is not trusted" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (port, server) = telegore.mtproto.play([answer(2)])?
         let got = try { Client.close(Client.connect(options(port), .None)?) }
         let _ = std.sys.Thread.join(move server)

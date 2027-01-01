@@ -1,5 +1,7 @@
 namespace telegore
 
+layer Loopback = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live }
+
 bundle Stage = { Network, std.sys.Threads }
 
 priv fn connected(steps: Vec<telegore.mtproto.Step>) -> (Client, std.sys.Thread<Vec<u32>>) needs { Stage } fails { Error, std.sys.IoError } {
@@ -53,7 +55,7 @@ fn challenge(id: i64) -> telegore.mtproto.Step {
 }
 
 test "a code signs in, in the data centre of the account" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([.Dismiss { code: 303, reason: "PHONE_MIGRATE_1" }, code_sent("h1"), code_sent("h2"), welcome()])?
         defer { assert done(move client, move server) == 4 }
         let first = client.request_code("+999661234")?
@@ -65,7 +67,7 @@ test "a code signs in, in the data centre of the account" {
 }
 
 test "an account with a password asks for it" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([code_sent("h"), refused(401, "SESSION_PASSWORD_NEEDED"), challenge(1), challenge(2), refused(400, "SRP_ID_INVALID"), challenge(3), welcome()])?
         defer { assert done(move client, move server) == 7 }
         let code = client.request_code("+999661234")?
@@ -75,7 +77,7 @@ test "an account with a password asks for it" {
 }
 
 test "a wrong password or code is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([code_sent("h"), refused(400, "PHONE_CODE_INVALID"), challenge(1), refused(400, "PASSWORD_HASH_INVALID")])?
         defer { assert done(move client, move server) == 4 }
         let code = client.request_code("+999661234")?
@@ -85,7 +87,7 @@ test "a wrong password or code is an error" {
 }
 
 test "a number without an account is told apart" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([code_sent("h"), refused(400, "PHONE_NUMBER_UNOCCUPIED"), reply(telegore.api.auth.Authorization.SignUpRequired {}), refused(400, "PHONE_NUMBER_INVALID")])?
         defer { assert done(move client, move server) == 4 }
         let code = client.request_code("+999661234")?
@@ -96,7 +98,7 @@ test "a number without an account is told apart" {
 }
 
 test "what the library cannot do is said" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let paid = reply(telegore.api.auth.SentCode.PaymentRequired { store_product: "", phone_code_hash: "", support_email_address: "", support_email_subject: "", premium_days: 1, currency: "EUR", amount: 1 })
         let known = reply(telegore.api.auth.SentCode.Success { authorization: .SignUpRequired {} })
         let (client, server) = connected([paid, known, reply(telegore.api.auth.Authorization.SignUpRequired {})])?
@@ -108,7 +110,7 @@ test "what the library cannot do is said" {
 }
 
 test "a bot signs in, knows itself and signs out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([.Dismiss { code: 303, reason: "USER_MIGRATE_3" }, welcome(), several<telegore.api.User>([someone()]), several<telegore.api.User>([someone()]), reply(telegore.api.auth.LoggedOut {}), refused(401, "AUTH_KEY_UNREGISTERED"), refused(500, "INTERNAL")])?
         defer { assert done(move client, move server) == 7 }
         assert client.sign_in_bot("1:a")? == someone() && client.identity().dc == 3
@@ -129,7 +131,7 @@ test "only some refusals point to another data centre" {
 }
 
 test "a sign-in does not move while another call waits for its answer" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = connected([.Ignore, refused(303, "PHONE_MIGRATE_1"), code_sent("h")])?
         defer { assert done(move client, move server) == 3 }
         let _ = client.start(telegore.api.help.GetNearestDc {})?

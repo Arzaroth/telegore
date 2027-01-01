@@ -56,7 +56,7 @@ fn ask_block(location: telegore.api.InputFileLocation, offset: u64, limit: u64) 
 fn block(bytes: [u8]) -> telegore.api.upload.File { .File { type: .Unknown, mtime: 0, bytes: bytes.to_vec() } }
 
 test "a small file goes up in one part" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([small_part(0, b"blood")], [])?
         defer { assert done(move client, move server) == 1 }
         assert client.upload("a.txt", b"blood")? is .InputFile { parts, name, .. } && parts == 1 && name == "a.txt"
@@ -64,7 +64,7 @@ test "a small file goes up in one part" {
 }
 
 test "a stream goes up in parts, and only the last one says how many" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(2 * PART + 7)
         let (client, server) = at_home([big_part(0, -1, all[..PART]), big_part(1, -1, all[PART..2 * PART]), big_part(2, 3, all[2 * PART..])], [])?
         defer { assert done(move client, move server) == 3 }
@@ -80,7 +80,7 @@ test "a stream goes up in parts, and only the last one says how many" {
 }
 
 test "a file over 10 MB says how many parts it has from the start" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([big_part(0, 21, Vec.filled(PART, 7u8))], [])?
         defer { assert done(move client, move server) == 1 }
         let up = Upload.new("big", .Some(SMALL_MAX + 1))?
@@ -95,7 +95,7 @@ test "a file over 10 MB says how many parts it has from the start" {
 }
 
 test "an upload that Telegram does not keep, or that is empty, is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([.Answer { body: telegore.tl.encode(false) }, .Answer { body: [1, 2, 3, 4] }], [])?
         defer { assert done(move client, move server) == 2 }
         assert (try client.upload("a", b"x")).err() is .Some(.PartLost)
@@ -105,7 +105,7 @@ test "an upload that Telegram does not keep, or that is empty, is an error" {
 }
 
 test "without room for several parts, they go one by one" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(PART + 1)
         let (client, server) = at_home([small_part(0, all[..PART]), small_part(1, all[PART..]), expect(ask_block(place([1]), 0, 4096), block(b"blood"))], [])?
         defer { assert done(move client, move server) == 3 }
@@ -116,7 +116,7 @@ test "without room for several parts, they go one by one" {
 }
 
 test "after an error, the same block is asked for again" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(2 * BLOCK_MAX)
         let first = expect(ask_block(place([1]), 0, BLOCK_MAX), block(all[..BLOCK_MAX]))
         let second = expect(ask_block(place([1]), BLOCK_MAX, BLOCK_MAX), block(all[BLOCK_MAX..]))
@@ -132,7 +132,7 @@ test "after an error, the same block is asked for again" {
 }
 
 test "a range of a file of unknown size asks for one block at a time" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([expect(ask_block(place([1]), 0, BLOCK_MAX), block(b"blood"))], [])?
         defer { assert done(move client, move server) == 1 }
         let d = Download.range(RemoteFile { dc: 2, location: place([1]) }, 0, 3 * BLOCK_MAX)
@@ -141,7 +141,7 @@ test "a range of a file of unknown size asks for one block at a time" {
 }
 
 test "a block that is too large is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([expect(ask_block(place([1]), 0, 4096), block(noise(5000)))], [])?
         defer { assert done(move client, move server) == 1 }
         assert (try client.download(stored(5))).err() is .Some(.WrongSize { got, .. }) && got == 5000
@@ -149,7 +149,7 @@ test "a block that is too large is an error" {
 }
 
 test "a whole file comes down in blocks, several at once" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(2 * BLOCK_MAX + 10)
         let steps: Vec<telegore.mtproto.Step> = []
         for i in 0..3 {
@@ -166,7 +166,7 @@ test "a range asks for no more than the block around it" {
     assert block_for(0, .Some(4096)) == 4096 && block_for(8192, .Some(8193)) == 4096
     assert block_for(5000, .Some(9000)) == 16384 && block_for(4095, .Some(4097)) == 8192
     assert block_for(BLOCK_MAX - 1, .Some(BLOCK_MAX + 1)) == BLOCK_MAX && block_for(0, .None) == BLOCK_MAX
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(16384)
         let (client, server) = at_home([expect(ask_block(place([1]), 0, 16384), block(all)), expect(ask_block(place([1]), 0, 4096), block(all[..100]))], [])?
         defer { assert done(move client, move server) == 2 }
@@ -180,7 +180,7 @@ test "a range asks for no more than the block around it" {
 }
 
 test "a file of unknown size ends with a short block or an empty one" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(BLOCK_MAX)
         let (client, server) = at_home([expect(ask_block(place([1]), 0, BLOCK_MAX), block(all)), expect(ask_block(place([1]), BLOCK_MAX, BLOCK_MAX), block([]))], [])?
         defer { assert done(move client, move server) == 2 }
@@ -189,7 +189,7 @@ test "a file of unknown size ends with a short block or an empty one" {
 }
 
 test "a file that ends too soon is an error" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let (client, server) = at_home([expect(ask_block(place([1]), 0, 4096), block(b"half"))], [])?
         defer { assert done(move client, move server) == 1 }
         let d = Download.new(stored(4000))
@@ -199,7 +199,7 @@ test "a file that ends too soon is an error" {
 }
 
 test "a file in another data centre is fetched there, with a pass from home" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let pass = telegore.api.auth.ExportedAuthorization { id: 7, bytes: [4, 2] }
         let come_in = expect(telegore.api.auth.ImportAuthorization { id: 7, bytes: [4, 2] }, telegore.api.auth.Authorization.Authorization { user: someone() })
         let (port, away) = telegore.mtproto.play([come_in, expect(ask_block(place([1]), 0, 4096), block(b"far")), expect(ask_block(place([1]), 0, 4096), block(b"far"))])?
@@ -212,7 +212,7 @@ test "a file in another data centre is fetched there, with a pass from home" {
 }
 
 test "any method can be called in another data centre" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let near = telegore.api.NearestDc { country: "FR", this_dc: 4, nearest_dc: 4 }
         let (port, away) = telegore.mtproto.play([welcome(), reply(near)])?
         defer { assert std.sys.Thread.join(move away).len() == 2 }
@@ -230,7 +230,7 @@ priv fn letter(reference: [u8], id: i64) -> telegore.api.Message {
 fn letters(all: Vec<telegore.api.Message>) -> telegore.api.messages.Messages { .Messages { messages: all.clone(), topics: [], chats: [], users: [] } }
 
 test "an expired location is renewed from the message" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let look = telegore.api.messages.GetMessages { id: [.ID { id: 5 }] }
         let look_in = telegore.api.channels.GetMessages { channel: .InputChannel { channel_id: 3, access_hash: 4 }, id: [.ID { id: 5 }] }
         let look_from = telegore.api.channels.GetMessages { channel: .FromMessage { peer: .Me, msg_id: 6, channel_id: 3 }, id: [.ID { id: 5 }] }
@@ -253,7 +253,7 @@ test "an expired location is renewed from the message" {
 }
 
 test "a file that keeps moving is given up" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let steps: Vec<telegore.mtproto.Step> = []
         for _ in 0..=DETOURS { steps.push(refused(303, "FILE_MIGRATE_2")) }
         steps.push(refused(400, "OFFSET_INVALID"))
@@ -265,7 +265,7 @@ test "a file that keeps moving is given up" {
 }
 
 test "a stopped download goes on where it was" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+    provide { Loopback } {
         let all = noise(2 * BLOCK_MAX)
         let second = expect(ask_block(place([1]), BLOCK_MAX, BLOCK_MAX), block(all[BLOCK_MAX..]))
         let (client, server) = at_home([expect(ask_block(place([1]), 0, BLOCK_MAX), block(all[..BLOCK_MAX])), second.clone(), second], [])?
