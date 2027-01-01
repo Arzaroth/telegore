@@ -1,5 +1,5 @@
 Package {
-    name: "telegore.wss"
+    name: "wss"
     version: "0.1.0"
     caps: [.Clock, .Net, .Random, .Fs]
     deps: [

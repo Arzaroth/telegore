@@ -1,4 +1,4 @@
-namespace telegore.wss
+namespace wss
 
 linear struct Slot {
     id: [u8; 16]
