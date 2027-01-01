@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Select `.SecureWebSocket` with the optional Blood TLS 1.3 provider.
+  `telegore.Network` now includes `telegore.net.Tls` and `telegore.net.Lookup`.
+  Tests can provide `telegore.net.NoTls` and `telegore.net.NoLookup` for
+  the existing routes. Low-level `Link.send`, `Link.receive`, `Link.websocket`
+  and `Link.close` now need the TLS service.
+
 - Send and receive documents, photos, video and audio in experimental
   secret chats. `Incoming` and `Replay` gain a `File` variant. Use
   `Chat.confirm_file` after sending. Snapshots with queued files require

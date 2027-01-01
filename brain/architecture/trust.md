@@ -1,8 +1,17 @@
 # Trust
 
-The library has [no dependencies](../decisions/DEC-20261230-5d03b1-own-library.md)
+The core has [no dependencies](../decisions/DEC-20261230-5d03b1-own-library.md)
 besides Blood's standard library, which provides the hashes, random bytes and
 sockets. What it adds is small enough to read.
+
+## Secure WebSocket
+
+The [optional provider](../features/calls.md#secure-websocket) uses Blood’s
+unaudited TLS package. It verifies the chain, time and DNS name against
+application-supplied trust anchors. It does not check revocation. A custom
+address changes where the socket connects. It cannot replace the expected
+name. A failed handshake ends the connection before any HTTP request.
+MTProto still verifies Telegram’s own keys inside the resulting stream.
 
 ## Secrets
 
